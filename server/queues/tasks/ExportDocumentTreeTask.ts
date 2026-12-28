@@ -5,13 +5,17 @@ import { errToString } from "@shared/utils/error";
 import type { NavigationNode } from "@shared/types";
 import { FileOperationFormat } from "@shared/types";
 import Logger from "@server/logging/Logger";
-import type { Collection } from "@server/models";
+import type { Collection, User } from "@server/models";
 import Attachment from "@server/models/Attachment";
 import Document from "@server/models/Document";
+import Team from "@server/models/Team";
+import AttachmentHelper from "@server/models/helpers/AttachmentHelper";
 import { DocumentHelper } from "@server/models/helpers/DocumentHelper";
 import HTMLHelper from "@server/models/helpers/HTMLHelper";
+import OKFHelper from "@server/models/helpers/OKFHelper";
 import { ProsemirrorHelper } from "@server/models/helpers/ProsemirrorHelper";
 import TextBundleHelper from "@server/models/helpers/TextBundleHelper";
+import { sequelizeReadOnly } from "@server/storage/database";
 import ZipHelper from "@server/utils/ZipHelper";
 import { serializeFilename } from "@server/utils/fs";
 import ExportTask from "./ExportTask";
@@ -51,6 +55,7 @@ export default abstract class ExportDocumentTreeTask extends ExportTask {
     format,
     includeAttachments,
     pathMap,
+    origin,
   }: {
     zip: ZipFile;
     pathInZip: string;
@@ -58,16 +63,45 @@ export default abstract class ExportDocumentTreeTask extends ExportTask {
     format: FileOperationFormat;
     includeAttachments: boolean;
     pathMap: Map<string, string>;
+    origin?: string;
   }) {
     Logger.debug("task", `Adding document to archive`, { documentId });
-    const document = await Document.findByPk(documentId);
-    if (!document) {
+    const result = await sequelizeReadOnly.transaction(async (transaction) => {
+      const document = await Document.findByPk(documentId, { transaction });
+      if (!document) {
+        return;
+      }
+
+      const attachmentIds = includeAttachments
+        ? ProsemirrorHelper.parseAttachmentIds(
+            DocumentHelper.toProsemirror(document)
+          )
+        : [];
+      const attachments = attachmentIds.length
+        ? await Attachment.findAll({
+            where: {
+              teamId: document.teamId,
+              id: attachmentIds,
+            },
+            transaction,
+          })
+        : [];
+
+      return { attachments, document };
+    });
+
+    if (!result) {
       return;
     }
 
+    const { attachments, document } = result;
+
     let text =
       format === FileOperationFormat.HTMLZip
-        ? await DocumentHelper.toHTML(document, { centered: true })
+        ? await DocumentHelper.toHTML(document, {
+            centered: true,
+            includeMermaid: true,
+          })
         : await DocumentHelper.toMarkdown(document, { commonMark: true });
 
     const isTextBundle = format === FileOperationFormat.TextBundleZip;
@@ -78,20 +112,7 @@ export default abstract class ExportDocumentTreeTask extends ExportTask {
       ? path.join(pathInZip, TextBundleHelper.textFileName)
       : pathInZip;
     const usedAssetNames = new Set<string>();
-
-    const attachmentIds = includeAttachments
-      ? ProsemirrorHelper.parseAttachmentIds(
-          DocumentHelper.toProsemirror(document)
-        )
-      : [];
-    const attachments = attachmentIds.length
-      ? await Attachment.findAll({
-          where: {
-            teamId: document.teamId,
-            id: attachmentIds,
-          },
-        })
-      : [];
+    let inlinedSize = 0;
 
     // Add any referenced attachments to the zip file and replace the
     // reference in the document with the path to the attachment in the zip
@@ -124,7 +145,9 @@ export default abstract class ExportDocumentTreeTask extends ExportTask {
           text,
           attachment.redirectUrl,
           attachment.contentType,
-          attachment.size
+          // BIGINT columns are returned as strings.
+          Number(attachment.size),
+          inlinedSize
         )
       ) {
         let buffer: Buffer | undefined;
@@ -143,11 +166,13 @@ export default abstract class ExportDocumentTreeTask extends ExportTask {
               text,
               attachment.redirectUrl,
               attachment.contentType,
-              buffer
+              buffer,
+              inlinedSize
             )
           : null;
-        if (inlined !== null) {
+        if (buffer && inlined !== null) {
           text = inlined;
+          inlinedSize += buffer.length;
           continue;
         }
       }
@@ -158,7 +183,7 @@ export default abstract class ExportDocumentTreeTask extends ExportTask {
         ? TextBundleHelper.assetPath(attachment.name, usedAssetNames)
         : attachment.key;
 
-      this.addAttachmentToArchive(
+      AttachmentHelper.addToArchive(
         zip,
         attachment,
         isTextBundle
@@ -199,6 +224,12 @@ export default abstract class ExportDocumentTreeTask extends ExportTask {
       );
     }
 
+    // OKF frontmatter carries the document's canonical URL, so it is added
+    // only after internal links have been rewritten to relative paths.
+    if (format === FileOperationFormat.OKFZip && origin) {
+      text = OKFHelper.frontmatter(document, origin) + text;
+    }
+
     // Finally, add the document to the zip file
     zip.addBuffer(Buffer.from(text), textPathInZip, {
       mtime: document.updatedAt,
@@ -215,6 +246,7 @@ export default abstract class ExportDocumentTreeTask extends ExportTask {
    *
    * @param zip The yazl ZipFile to add files to
    * @param collections The collections to export
+   * @param user The user that requested the export
    * @param format The format to export in
    * @param includeAttachments Whether to include attachments in the export
    *
@@ -222,18 +254,41 @@ export default abstract class ExportDocumentTreeTask extends ExportTask {
    */
   protected async addCollectionsToArchive(
     collections: Collection[],
+    user: User,
     format: FileOperationFormat,
     includeAttachments = true
   ) {
-    const pathMap = this.createPathMap(collections, format);
-    return await ZipHelper.toTmpFile((zip) =>
-      this.addDocumentsToArchive({
+    const { pathMap, roots } = await this.createPathMap(
+      collections,
+      user,
+      format
+    );
+    const origin = await this.originForFormat(format, collections[0]?.teamId);
+    return await ZipHelper.toTmpFile(async (zip) => {
+      await this.addDocumentsToArchive({
         zip,
         pathMap,
         format,
         includeAttachments,
-      })
-    );
+        origin,
+      });
+
+      if (format === FileOperationFormat.OKFZip) {
+        zip.addBuffer(
+          Buffer.from(
+            OKFHelper.rootIndex(
+              "Collections",
+              roots.map(({ root, collection }) => ({
+                title: collection.name,
+                path: `${root}/`,
+                description: collection.description,
+              }))
+            )
+          ),
+          OKFHelper.indexFileName
+        );
+      }
+    });
   }
 
   protected async addDocumentToArchive({
@@ -249,29 +304,64 @@ export default abstract class ExportDocumentTreeTask extends ExportTask {
   }) {
     const pathMap = new Map<string, string>();
 
-    const rootFolderName = serializeFilename(document.titleWithDefault);
+    const rootFolderName = serializeFilename(document.displayTitle);
+    const rootPath = `${rootFolderName}.${ExportDocumentTreeTask.extensionForFormat(format)}`;
 
     // entry for root document
-    pathMap.set(
-      document.path,
-      `${rootFolderName}.${ExportDocumentTreeTask.extensionForFormat(format)}`
-    );
+    pathMap.set(document.path, rootPath);
 
     this.addDocumentTreeToPathMap(
       pathMap,
       documentStructure,
-      serializeFilename(document.titleWithDefault),
+      rootFolderName,
       format
     );
 
-    return await ZipHelper.toTmpFile((zip) =>
-      this.addDocumentsToArchive({
+    const origin = await this.originForFormat(format, document.teamId);
+    return await ZipHelper.toTmpFile(async (zip) => {
+      await this.addDocumentsToArchive({
         zip,
         pathMap,
         format,
         includeAttachments,
-      })
-    );
+        origin,
+      });
+
+      if (format === FileOperationFormat.OKFZip) {
+        zip.addBuffer(
+          Buffer.from(
+            OKFHelper.rootIndex("Documents", [
+              {
+                title: document.displayTitle,
+                path: rootPath,
+                description: document.getSummary(),
+              },
+            ])
+          ),
+          OKFHelper.indexFileName
+        );
+      }
+    });
+  }
+
+  /**
+   * Resolves the origin used for canonical document URLs, which only the OKF
+   * format writes into its output.
+   *
+   * @param format The format to export in
+   * @param teamId The team that owns the exported documents
+   * @returns The team's URL origin, or undefined when the format has no use for it.
+   */
+  private async originForFormat(
+    format: FileOperationFormat,
+    teamId?: string
+  ): Promise<string | undefined> {
+    if (format !== FileOperationFormat.OKFZip || !teamId) {
+      return undefined;
+    }
+
+    const team = await Team.findByPk(teamId, { rejectOnEmpty: true });
+    return team.url;
   }
 
   /**
@@ -281,17 +371,20 @@ export default abstract class ExportDocumentTreeTask extends ExportTask {
    * @param pathMap Map of document urls to their path in the zip
    * @param format The format to export in
    * @param includeAttachments Whether to include attachments in the export
+   * @param origin The origin for canonical document URLs, when the format needs one
    */
   private async addDocumentsToArchive({
     zip,
     pathMap,
     format,
     includeAttachments,
+    origin,
   }: {
     zip: ZipFile;
     pathMap: Map<string, string>;
     format: FileOperationFormat;
     includeAttachments: boolean;
+    origin?: string;
   }) {
     const processedPaths = new Set<string>();
 
@@ -312,6 +405,7 @@ export default abstract class ExportDocumentTreeTask extends ExportTask {
         includeAttachments,
         format,
         pathMap,
+        origin,
       });
     }
 
@@ -322,34 +416,33 @@ export default abstract class ExportDocumentTreeTask extends ExportTask {
    * Generates a map of document urls to their path in the zip file.
    *
    * @param collections The collections to generate the path map for.
+   * @param user The user that requested the export.
    * @param format The format of the exported documents.
+   * @returns The path map and the root directory chosen for each collection.
    */
-  private createPathMap(
+  private async createPathMap(
     collections: Collection[],
+    user: User,
     format: FileOperationFormat
   ) {
-    const map = new Map<string, string>();
-    const usedRoots = new Set<string>();
+    const pathMap = new Map<string, string>();
+    const roots: { root: string; collection: Collection }[] = [];
 
     for (const collection of collections) {
-      if (collection.documentStructure) {
+      const structure = await collection.structureFor(user);
+      if (structure.length) {
         let root = serializeFilename(collection.name);
         let i = 0;
-        while (usedRoots.has(root)) {
+        while (roots.some((entry) => entry.root === root)) {
           root = `${serializeFilename(collection.name)} (${++i})`;
         }
-        usedRoots.add(root);
+        roots.push({ root, collection });
 
-        this.addDocumentTreeToPathMap(
-          map,
-          collection.documentStructure,
-          root,
-          format
-        );
+        this.addDocumentTreeToPathMap(pathMap, structure, root, format);
       }
     }
 
-    return map;
+    return { pathMap, roots };
   }
 
   private addDocumentTreeToPathMap(
@@ -363,10 +456,15 @@ export default abstract class ExportDocumentTreeTask extends ExportTask {
       const extension = ExportDocumentTreeTask.extensionForFormat(format);
 
       // Ensure the document is given a unique path in zip, even if it has
-      // the same title as another document in the same collection.
+      // the same title as another document in the same collection. OKF also
+      // reserves some file names, which a document may not take.
       let i = 0;
       let filePath = path.join(root, `${title}.${extension}`);
-      while (Array.from(map.values()).includes(filePath)) {
+      while (
+        Array.from(map.values()).includes(filePath) ||
+        (format === FileOperationFormat.OKFZip &&
+          OKFHelper.isReservedFileName(path.basename(filePath)))
+      ) {
         filePath = path.join(root, `${title} (${++i}).${extension}`);
       }
 

@@ -1,16 +1,10 @@
 import { observer } from "mobx-react";
-import * as Dialog from "@radix-ui/react-dialog";
+import * as Dialog from "radix-ui/dialog";
 import type { Keyframes } from "styled-components";
 import styled, { css, keyframes } from "styled-components";
-import type {
-  ComponentProps,
-  HTMLAttributes,
-  ReactNode,
-  SyntheticEvent,
-} from "react";
+import type { ComponentProps, HTMLAttributes, ReactNode, Ref } from "react";
 import {
   createContext,
-  forwardRef,
   useCallback,
   useContext,
   useEffect,
@@ -37,7 +31,7 @@ import { depths, extraArea, s } from "@shared/styles";
 import NudeButton from "./NudeButton";
 import useIdle from "~/hooks/useIdle";
 import { Second } from "@shared/utils/time";
-import * as VisuallyHidden from "@radix-ui/react-visually-hidden";
+import * as VisuallyHidden from "radix-ui/visually-hidden";
 import { useTranslation } from "react-i18next";
 import Tooltip from "~/components/Tooltip";
 import LoadingIndicator from "./LoadingIndicator";
@@ -74,6 +68,7 @@ import {
   initialStatus,
   reducer,
 } from "./LightboxState";
+import { stopPropagation } from "~/utils/events";
 
 type Animation = {
   fadeIn?: { apply: () => Keyframes; duration: number };
@@ -114,15 +109,6 @@ const svgDataURLToBlob = (dataURL: string) => {
   return new Blob([uint8], { type: "image/svg+xml" });
 };
 
-/**
- * Stops a React synthetic event from propagating to ancestor handlers, including
- * Radix Dialog's outside-interaction detection and the editor's own click
- * handlers, so the comments sidebar can manage its own focus.
- */
-const stopPropagation = (event: SyntheticEvent) => {
-  event.stopPropagation();
-};
-
 type Props = {
   /** List of allowed images */
   images: LightboxImage[];
@@ -142,12 +128,16 @@ type ZoomablePannablePinchableProps = {
   panningDisabled: boolean;
   disabled: boolean;
   onClose?: () => void;
+  ref?: Ref<ReactZoomPanPinchRef>;
 };
 
-const ZoomablePannablePinchable = forwardRef<
-  ReactZoomPanPinchRef,
-  ZoomablePannablePinchableProps
->(({ children, panningDisabled, disabled, onClose }, ref) => {
+function ZoomablePannablePinchable({
+  children,
+  panningDisabled,
+  disabled,
+  onClose,
+  ref,
+}: ZoomablePannablePinchableProps) {
   const { isPanning, ...panningHandlers } = usePanning();
   const wrapperRef = useRef<ReactZoomPanPinchRef>(null);
   const scale = wrapperRef.current?.instance.transformState.scale ?? 1;
@@ -208,7 +198,7 @@ const ZoomablePannablePinchable = forwardRef<
       </TransformWrapper>
     </ZoomPanPinchContext.Provider>
   );
-});
+}
 
 function usePanning() {
   const [isPanning, setPanning] = useState(false);
@@ -616,12 +606,12 @@ function Lightbox({ images, activeImage, onUpdate, onClose, readOnly }: Props) {
   }, [status.image]);
 
   // Hide the inline image in the editor while the lightbox zoom transition is
-  // active, otherwise a duplicate is visible behind the fading overlay.
+  // active, otherwise a duplicate is visible behind the fading overlay. It stays
+  // hidden until unmount so the lightbox copy is the only one visible in any
+  // frame painted between the close animation ending and the teardown.
   useHideElement(
     activeImage.getElement(),
-    status.lightbox !== null &&
-      status.lightbox !== LightboxStatus.READY_TO_OPEN &&
-      status.lightbox !== LightboxStatus.CLOSED
+    status.lightbox !== null && status.lightbox !== LightboxStatus.READY_TO_OPEN
   );
 
   const prev = () => {
@@ -785,7 +775,7 @@ function Lightbox({ images, activeImage, onUpdate, onClose, readOnly }: Props) {
             animation={animation.current}
             $commentsOpen={canShowComments && commentsOpen}
           >
-            <Tooltip content={t("Zoom in")} placement="bottom">
+            <Tooltip content={t("Zoom in")} side="bottom">
               <ActionButton
                 tabIndex={-1}
                 disabled={
@@ -804,7 +794,7 @@ function Lightbox({ images, activeImage, onUpdate, onClose, readOnly }: Props) {
                 neutral
               />
             </Tooltip>
-            <Tooltip content={t("Zoom out")} placement="bottom">
+            <Tooltip content={t("Zoom out")} side="bottom">
               <ActionButton
                 tabIndex={-1}
                 disabled={
@@ -826,7 +816,7 @@ function Lightbox({ images, activeImage, onUpdate, onClose, readOnly }: Props) {
               />
             </Tooltip>
             <Separator />
-            <Tooltip content={t("Copy link")} placement="bottom">
+            <Tooltip content={t("Copy link")} side="bottom">
               <CopyToClipboard text={imgRef.current?.src ?? ""}>
                 <ActionButton
                   tabIndex={-1}
@@ -839,7 +829,7 @@ function Lightbox({ images, activeImage, onUpdate, onClose, readOnly }: Props) {
                 />
               </CopyToClipboard>
             </Tooltip>
-            <Tooltip content={t("Download")} placement="bottom">
+            <Tooltip content={t("Download")} side="bottom">
               <ActionButton
                 tabIndex={-1}
                 disabled={status.image === ImageStatus.ERROR}
@@ -854,7 +844,7 @@ function Lightbox({ images, activeImage, onUpdate, onClose, readOnly }: Props) {
             {activeImage.source === ImageSource.DiagramsNet &&
               !Desktop.isElectron() &&
               !readOnly && (
-                <Tooltip content={t("Edit diagram")} placement="bottom">
+                <Tooltip content={t("Edit diagram")} side="bottom">
                   <ActionButton
                     tabIndex={-1}
                     disabled={status.image === ImageStatus.ERROR}
@@ -868,7 +858,7 @@ function Lightbox({ images, activeImage, onUpdate, onClose, readOnly }: Props) {
                 </Tooltip>
               )}
             {canShowComments && (
-              <Tooltip content={t("Comments")} placement="bottom">
+              <Tooltip content={t("Comments")} side="bottom">
                 <ActionButton
                   tabIndex={-1}
                   onClick={() => setCommentsOpen((open) => !open)}
@@ -884,7 +874,7 @@ function Lightbox({ images, activeImage, onUpdate, onClose, readOnly }: Props) {
           </Actions>
           <CloseAction animation={animation.current}>
             <Dialog.Close asChild>
-              <Tooltip content={t("Close")} shortcut="Esc" placement="bottom">
+              <Tooltip content={t("Close")} shortcut="Esc" side="bottom">
                 <ActionButton
                   tabIndex={-1}
                   onClick={close}
@@ -958,6 +948,8 @@ function Lightbox({ images, activeImage, onUpdate, onClose, readOnly }: Props) {
               ref={setCommentsPortalEl}
               animation={animation.current}
               $open={commentsVisible}
+              // Keep Radix Dialog's outside-interaction detection and the
+              // editor's click handlers away from the comments sidebar.
               onPointerDown={stopPropagation}
               onPointerUp={stopPropagation}
               onMouseDown={stopPropagation}
@@ -993,27 +985,26 @@ type ImageProps = {
   onMinZoom: () => void;
   onZoom: () => void;
   onMaxZoom: () => void;
+  ref?: Ref<HTMLImageElement>;
 };
 
-const Image = forwardRef<HTMLImageElement, ImageProps>(function Image_(
-  {
-    src,
-    alt,
-    onLoading,
-    onLoad,
-    onError,
-    onSwipeRight,
-    onSwipeLeft,
-    onSwipeUp,
-    onSwipeDown,
-    status,
-    animation,
-    onMinZoom,
-    onZoom,
-    onMaxZoom,
-  }: ImageProps,
-  ref
-) {
+function Image({
+  src,
+  alt,
+  onLoading,
+  onLoad,
+  onError,
+  onSwipeRight,
+  onSwipeLeft,
+  onSwipeUp,
+  onSwipeDown,
+  status,
+  animation,
+  onMinZoom,
+  onZoom,
+  onMaxZoom,
+  ref,
+}: ImageProps) {
   const { t } = useTranslation();
 
   const swipeHandlers = useSwipe({
@@ -1091,7 +1082,7 @@ const Image = forwardRef<HTMLImageElement, ImageProps>(function Image_(
       </Figure>
     </>
   );
-});
+}
 
 const Figure = styled("figure")`
   width: 100%;
@@ -1132,7 +1123,7 @@ const StyledOverlay = styled(Dialog.Overlay)<{
         : props.animation.fadeOut
           ? css`
               animation: ${props.animation.fadeOut.apply()}
-                ${props.animation.fadeOut.duration}ms;
+                ${props.animation.fadeOut.duration}ms forwards;
             `
           : ""}
 `;
@@ -1167,12 +1158,12 @@ const StyledImg = styled.img<{
       : props.animation?.zoomOut
         ? css`
             animation: ${props.animation.zoomOut.apply()}
-              ${props.animation.zoomOut.duration}ms;
+              ${props.animation.zoomOut.duration}ms forwards;
           `
         : props.animation?.fadeOut
           ? css`
               animation: ${props.animation.fadeOut.apply()}
-                ${props.animation.fadeOut.duration}ms;
+                ${props.animation.fadeOut.duration}ms forwards;
             `
           : ""}
 `;
@@ -1220,7 +1211,7 @@ const Actions = styled(HStack)<{
         : props.animation.fadeOut
           ? css`
               animation: ${props.animation.fadeOut.apply()}
-                ${props.animation.fadeOut.duration}ms;
+                ${props.animation.fadeOut.duration}ms forwards;
             `
           : ""}
 `;
@@ -1248,7 +1239,7 @@ const CloseAction = styled.div<{ animation: Animation | null }>`
         : props.animation.fadeOut
           ? css`
               animation: ${props.animation.fadeOut.apply()}
-                ${props.animation.fadeOut.duration}ms;
+                ${props.animation.fadeOut.duration}ms forwards;
             `
           : ""}
 `;
@@ -1282,7 +1273,7 @@ const Nav = styled.div<{
         : props.animation.fadeOut
           ? css`
               animation: ${props.animation.fadeOut.apply()}
-                ${props.animation.fadeOut.duration}ms;
+                ${props.animation.fadeOut.duration}ms forwards;
             `
           : ""}
 `;
@@ -1303,7 +1294,7 @@ const StyledError = styled(ImageError)<{
         : props.animation.fadeOut
           ? css`
               animation: ${props.animation.fadeOut.apply()}
-                ${props.animation.fadeOut.duration}ms;
+                ${props.animation.fadeOut.duration}ms forwards;
             `
           : ""}
 `;
@@ -1324,7 +1315,7 @@ const CommentsSidebar = styled.div<{
     props.animation?.fadeOut
       ? css`
           animation: ${props.animation.fadeOut.apply()}
-            ${props.animation.fadeOut.duration}ms;
+            ${props.animation.fadeOut.duration}ms forwards;
         `
       : ""}
 `;

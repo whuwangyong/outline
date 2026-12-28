@@ -1,6 +1,5 @@
 import { addMinutes, subMinutes } from "date-fns";
 import JWT from "jsonwebtoken";
-import type { Context } from "koa";
 import { errToString } from "@shared/utils/error";
 import { randomString } from "@shared/random";
 import { getCookieDomain } from "@shared/utils/domains";
@@ -13,6 +12,7 @@ import {
 } from "../errors";
 import { safeEqual } from "./crypto";
 import fetch, { type Response } from "./fetch";
+import type { AppContext } from "@server/types";
 
 /**
  * Generate a random nonce, persist it in a same-origin cookie, and return it
@@ -25,7 +25,7 @@ import fetch, { type Response } from "./fetch";
  * @returns The generated nonce.
  */
 export function generateOAuthStateNonce(
-  ctx: Context,
+  ctx: AppContext,
   cookieName: string
 ): string {
   const nonce = randomString(32);
@@ -47,11 +47,11 @@ export function generateOAuthStateNonce(
  * @param ctx The Koa context for the callback request.
  * @param cookieName The cookie used to persist the nonce, unique per provider.
  * @param stateNonce The nonce extracted from the parsed OAuth state.
- * @throws {OAuthStateMismatchError} When the cookie is missing or does not
- *   match the supplied nonce.
+ * @throws {OAuthStateMismatchError} When the cookie or state nonce is missing,
+ *   or when they do not match.
  */
 export function verifyOAuthStateNonce(
-  ctx: Context,
+  ctx: AppContext,
   cookieName: string,
   stateNonce: string | undefined
 ): void {
@@ -62,6 +62,14 @@ export function verifyOAuthStateNonce(
     expires: subMinutes(new Date(), 1),
     domain: getCookieDomain(ctx.hostname, env.isCloudHosted),
   });
+
+  if (!cookieNonce) {
+    throw OAuthStateMismatchError("OAuth state cookie was missing");
+  }
+
+  if (!stateNonce) {
+    throw OAuthStateMismatchError("State returned in OAuth flow was missing");
+  }
 
   if (!safeEqual(cookieNonce, stateNonce)) {
     throw OAuthStateMismatchError();

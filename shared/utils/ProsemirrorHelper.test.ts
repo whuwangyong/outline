@@ -1,4 +1,5 @@
 import { Schema } from "prosemirror-model";
+import env from "../env";
 import type { ProsemirrorData } from "../types";
 import type { CommentMark } from "./ProsemirrorHelper";
 import { ProsemirrorHelper } from "./ProsemirrorHelper";
@@ -23,6 +24,12 @@ const schema = new Schema({
         alt: { default: null },
         marks: { default: undefined },
       },
+    },
+    video: {
+      group: "block",
+      atom: true,
+      attrs: { title: { default: null } },
+      leafText: (node) => node.attrs.title,
     },
     text: { group: "inline" },
   },
@@ -207,148 +214,89 @@ describe("ProsemirrorHelper", () => {
     });
   });
 
-  describe("getPlainParagraphs", () => {
-    it("should return an array of plain paragraphs", async () => {
-      const data = {
-        type: "doc",
-        content: [
-          {
-            type: "paragraph",
-            content: [
-              {
-                type: "text",
-                text: "some content in a paragraph",
-              },
-            ],
-          },
-          {
-            type: "paragraph",
-            content: [
-              {
-                type: "text",
-                text: "some content in another paragraph",
-              },
-            ],
-          },
-        ],
-      } as ProsemirrorData;
-
-      const paragraphs = ProsemirrorHelper.getPlainParagraphs(data);
-
-      expect(paragraphs).toEqual([
+  describe("everyNode", () => {
+    const data = {
+      type: "doc",
+      content: [
         {
           type: "paragraph",
           content: [
-            {
-              type: "text",
-              text: "some content in a paragraph",
-            },
+            { type: "text", text: "plain" },
+            { type: "text", text: "bold", marks: [{ type: "bold" }] },
           ],
         },
         {
-          type: "paragraph",
+          type: "bullet_list",
           content: [
             {
-              type: "text",
-              text: "some content in another paragraph",
+              type: "list_item",
+              content: [{ type: "paragraph" }],
             },
           ],
         },
+      ],
+    } as ProsemirrorData;
+
+    it("should return true when every node passes the predicate", () => {
+      expect(ProsemirrorHelper.everyNode(data, () => true)).toBe(true);
+    });
+
+    it("should visit the root node", () => {
+      expect(
+        ProsemirrorHelper.everyNode(data, (node) => node.type !== "doc")
+      ).toBe(false);
+    });
+
+    it("should visit nested nodes", () => {
+      expect(
+        ProsemirrorHelper.everyNode(data, (node) => node.type !== "list_item")
+      ).toBe(false);
+    });
+
+    it("should expose marks on text nodes", () => {
+      expect(
+        ProsemirrorHelper.everyNode(data, (node) => !node.marks?.length)
+      ).toBe(false);
+    });
+
+    it("should handle nodes without content", () => {
+      expect(
+        ProsemirrorHelper.everyNode({ type: "paragraph" }, () => true)
+      ).toBe(true);
+    });
+  });
+
+  describe("attachmentsToAbsoluteUrls", () => {
+    it("converts every attachment url", () => {
+      const src =
+        "/api/attachments.redirect?id=12345678-1234-1234-1234-123456789012";
+      const data: ProsemirrorData = {
+        type: "doc",
+        content: [
+          { type: "image", attrs: { src } },
+          { type: "image", attrs: { src } },
+          { type: "image", attrs: { src } },
+        ],
+      };
+
+      const result = ProsemirrorHelper.attachmentsToAbsoluteUrls(data);
+      expect(result.content?.map((node) => node.attrs?.src)).toEqual([
+        env.URL + src,
+        env.URL + src,
+        env.URL + src,
       ]);
     });
 
-    it("should return undefined when data contains inline nodes", async () => {
-      const data = {
+    it("converts uppercase attachment urls", () => {
+      const src =
+        "/api/attachments.redirect?id=ABCDEF12-3456-789A-BCDE-F0123456789A";
+      const data: ProsemirrorData = {
         type: "doc",
-        content: [
-          {
-            type: "paragraph",
-            content: [
-              {
-                type: "text",
-                text: "some content in a paragraph",
-              },
-              {
-                type: "emoji",
-                attrs: {
-                  "data-name": "😆",
-                },
-              },
-            ],
-          },
-        ],
-      } as ProsemirrorData;
+        content: [{ type: "image", attrs: { src } }],
+      };
 
-      const paragraphs = ProsemirrorHelper.getPlainParagraphs(data);
-      expect(paragraphs).toBeUndefined();
-    });
-
-    it("should return undefined when data contains block nodes", async () => {
-      const data = {
-        type: "doc",
-        content: [
-          {
-            type: "blockquote",
-            content: [
-              {
-                type: "paragraph",
-                content: [
-                  {
-                    type: "text",
-                    text: "some content in a paragraph",
-                  },
-                ],
-              },
-            ],
-          },
-        ],
-      } as ProsemirrorData;
-
-      const paragraphs = ProsemirrorHelper.getPlainParagraphs(data);
-      expect(paragraphs).toBeUndefined();
-    });
-
-    it("should return undefined when data contains marks", async () => {
-      const data = {
-        type: "doc",
-        content: [
-          {
-            type: "paragraph",
-            content: [
-              {
-                type: "text",
-                text: "some content in a paragraph",
-                marks: [
-                  {
-                    type: "bold",
-                  },
-                ],
-              },
-            ],
-          },
-        ],
-      } as ProsemirrorData;
-
-      const paragraphs = ProsemirrorHelper.getPlainParagraphs(data);
-      expect(paragraphs).toBeUndefined();
-    });
-
-    it("should handle paragraph without content", async () => {
-      const data = {
-        type: "doc",
-        content: [
-          {
-            type: "paragraph",
-          },
-        ],
-      } as ProsemirrorData;
-
-      const paragraphs = ProsemirrorHelper.getPlainParagraphs(data);
-      expect(paragraphs).toEqual([
-        {
-          type: "paragraph",
-        },
-      ]);
+      const result = ProsemirrorHelper.attachmentsToAbsoluteUrls(data);
+      expect(result.content?.[0].attrs?.src).toEqual(env.URL + src);
     });
   });
 
@@ -400,7 +348,7 @@ describe("ProsemirrorHelper", () => {
       };
 
       const result = ProsemirrorHelper.removeMarks(doc, ["comment"]);
-      expect(result.content![0].content![0].content![0].marks).toEqual([]);
+      expect(result.content![0].content![0].content![0].marks).toBeUndefined();
     });
 
     it("should remove marks from node attrs.marks", () => {
@@ -496,7 +444,58 @@ describe("ProsemirrorHelper", () => {
     });
   });
 
+  describe("trim", () => {
+    it("removes empty paragraphs from the start and end", () => {
+      const result = ProsemirrorHelper.trim(
+        doc(
+          paragraph(),
+          paragraph({ type: "text", text: "Hello" }),
+          paragraph()
+        )
+      );
+
+      expect(result.childCount).toEqual(1);
+      expect(result.textContent).toEqual("Hello");
+    });
+
+    it("keeps a boundary block containing an untitled video", () => {
+      const result = ProsemirrorHelper.trim(
+        doc(
+          paragraph({ type: "text", text: "Hello" }),
+          table({ type: "video" })
+        )
+      );
+
+      expect(result.childCount).toEqual(2);
+    });
+
+    it("keeps a titled leaf block at the end", () => {
+      const result = ProsemirrorHelper.trim(
+        doc(paragraph({ type: "text", text: "Hello" }), {
+          type: "video",
+          attrs: { title: "Clip" },
+        })
+      );
+
+      expect(result.childCount).toEqual(2);
+    });
+  });
+
   describe("getHeadings", () => {
+    it("gives each heading a unique id", () => {
+      const node = doc(
+        heading("Setup", 2),
+        heading("Setup", 2),
+        heading("Setup 1", 2)
+      );
+
+      expect(ProsemirrorHelper.getHeadings(node).map((h) => h.id)).toEqual([
+        "h-setup",
+        "h-setup-1",
+        "h-setup-1-1",
+      ]);
+    });
+
     it("marks headings that are nested inside tables", () => {
       const node = doc(
         heading("One", 1),

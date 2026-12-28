@@ -1,8 +1,10 @@
+import { Readable } from "node:stream";
 import {
   DocumentPermission,
   ExportContentType,
   TeamPreference,
 } from "@shared/types";
+import { RevisionHelper } from "@shared/utils/RevisionHelper";
 import { createContext } from "@server/context";
 import { UserMembership, Revision } from "@server/models";
 import FileStorage from "@server/storage/files";
@@ -42,6 +44,25 @@ describe("#revisions.info", () => {
     // The single revision endpoint includes the full document content.
     expect(body.data.data).toBeDefined();
     expect(body.data.text).toBeDefined();
+  });
+
+  it("should return the latest revision by documentId with a stable id", async () => {
+    const user = await buildUser();
+    const document = await buildDocument({
+      userId: user.id,
+      teamId: user.teamId,
+    });
+    const res = await server.post("/api/revisions.info", user, {
+      body: {
+        documentId: document.id,
+      },
+    });
+    const body = await res.json();
+    expect(res.status).toEqual(200);
+    expect(body.data.id).toEqual(RevisionHelper.latestId(document.id));
+    expect(body.data.documentId).toEqual(document.id);
+    expect(body.data.title).toEqual(document.title);
+    expect(body.data.data).toBeDefined();
   });
 
   it("should require authorization", async () => {
@@ -324,8 +345,8 @@ describe("#revisions.export", () => {
       createContext({ user }),
       document
     );
-    vi.spyOn(FileStorage, "getFileBuffer").mockResolvedValue(
-      Buffer.from("image-data")
+    vi.spyOn(FileStorage, "getFileStream").mockImplementation(async () =>
+      Readable.from([Buffer.from("image-data")])
     );
 
     const res = await server.post("/api/revisions.export", user, {
@@ -367,8 +388,8 @@ describe("#revisions.export", () => {
       createContext({ user }),
       document
     );
-    vi.spyOn(FileStorage, "getFileBuffer").mockResolvedValue(
-      Buffer.from("image-data")
+    vi.spyOn(FileStorage, "getFileStream").mockImplementation(async () =>
+      Readable.from([Buffer.from("image-data")])
     );
 
     const res = await server.post("/api/revisions.export", user, {
@@ -519,7 +540,7 @@ describe("#revisions.export", () => {
     expect(res.status).toEqual(401);
   });
 
-  it("should require authorization with incorrect token", async () => {
+  it("should return 404 for a document in another team", async () => {
     const admin = await buildAdmin();
     const document = await buildDocument({
       teamId: admin.teamId,
@@ -535,7 +556,7 @@ describe("#revisions.export", () => {
         id: revision.id,
       },
     });
-    expect(res.status).toEqual(403);
+    expect(res.status).toEqual(404);
   });
 
   it("should not allow viewer to export when disabled for team", async () => {
@@ -582,5 +603,33 @@ describe("#revisions.export", () => {
       },
     });
     expect(res.status).toEqual(200);
+  });
+
+  it("should return a Word document with accept=docx", async () => {
+    const user = await buildUser();
+    const document = await buildDocument({
+      title: "Revision Export",
+      userId: user.id,
+      teamId: user.teamId,
+      text: "Revision content",
+    });
+    const revision = await Revision.createFromDocument(
+      createContext({ user }),
+      document
+    );
+
+    const res = await server.post("/api/revisions.export", user, {
+      body: { id: revision.id },
+      headers: { accept: ExportContentType.Docx },
+    });
+
+    expect(res.status).toEqual(200);
+    expect(res.headers.get("content-type")).toEqual(ExportContentType.Docx);
+    expect(res.headers.get("content-disposition")).toContain(
+      `filename="revision-export.docx"`
+    );
+
+    const entries = await readZipResponse(res);
+    expect(entries["word/document.xml"]).toContain("Revision content");
   });
 });

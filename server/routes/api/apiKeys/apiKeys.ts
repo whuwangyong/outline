@@ -1,6 +1,5 @@
-import Router from "koa-router";
+import Router from "@koa/router";
 import { Op, Sequelize, type WhereOptions } from "sequelize";
-import { Scope } from "@shared/types";
 import auth from "@server/middlewares/authentication";
 import { rateLimiter } from "@server/middlewares/rateLimiter";
 import { transaction } from "@server/middlewares/transaction";
@@ -8,16 +7,14 @@ import validate from "@server/middlewares/validate";
 import { ApiKey, User } from "@server/models";
 import { authorize, cannot } from "@server/policies";
 import { presentApiKey } from "@server/presenters";
-import type { APIContext } from "@server/types";
+import type { Context } from "@server/types";
 import { AuthenticationType } from "@server/types";
 import { RateLimiterStrategy } from "@server/utils/RateLimiter";
 import { QueryHelper } from "@server/storage/QueryHelper";
-import pagination from "../middlewares/pagination";
+import pagination, { stableOrder } from "../middlewares/pagination";
 import * as T from "./schema";
 
 const router = new Router();
-
-const globalScopes = new Set<string>(Object.values(Scope));
 
 router.post(
   "apiKeys.create",
@@ -27,9 +24,9 @@ router.post(
   }),
   validate(T.APIKeysCreateSchema),
   transaction(),
-  async (ctx: APIContext<T.APIKeysCreateReq>) => {
+  async (ctx: Context<T.APIKeysCreateReq>) => {
     const { name, scope, expiresAt } = ctx.input.body;
-    const { user } = ctx.state.auth;
+    const { user } = ctx.auth;
 
     authorize(user, "createApiKey", user.team);
 
@@ -37,11 +34,7 @@ router.post(
       name,
       userId: user.id,
       expiresAt,
-      scope: scope?.map((s) =>
-        s.startsWith("/api/") || s.includes(":") || globalScopes.has(s)
-          ? s
-          : `/api/${s.replace(/^\//, "")}`
-      ),
+      scope,
     });
 
     apiKey.user = user;
@@ -57,10 +50,10 @@ router.post(
   auth(),
   pagination(),
   validate(T.APIKeysListSchema),
-  async (ctx: APIContext<T.APIKeysListReq>) => {
+  async (ctx: Context<T.APIKeysListReq>) => {
     const { userId, query, sort, direction } = ctx.input.body;
     const { pagination } = ctx.state;
-    const actor = ctx.state.auth.user;
+    const actor = ctx.auth.user;
 
     let userWhere: WhereOptions<User> = {
       teamId: actor.teamId,
@@ -108,7 +101,7 @@ router.post(
           where: userWhere,
         },
       ],
-      order: [[sort, direction]],
+      order: stableOrder(sort, direction),
       offset: pagination.offset,
       limit: pagination.limit,
     });
@@ -127,10 +120,10 @@ router.post(
   }),
   validate(T.APIKeysDeleteSchema),
   transaction(),
-  async (ctx: APIContext<T.APIKeysDeleteReq>) => {
+  async (ctx: Context<T.APIKeysDeleteReq>) => {
     const { id } = ctx.input.body;
-    const { user } = ctx.state.auth;
-    const { transaction } = ctx.state;
+    const { user } = ctx.auth;
+    const { transaction } = ctx;
 
     const key = await ApiKey.scope("withUser").findByPk(id, {
       lock: {

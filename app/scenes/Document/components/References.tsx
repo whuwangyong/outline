@@ -3,7 +3,9 @@ import { useEffect, useRef, Fragment, useMemo, useState } from "react";
 import { Trans } from "react-i18next";
 import styled from "styled-components";
 import type Document from "~/models/Document";
+import DocumentSelectionToolbar from "~/components/DocumentSelectionToolbar";
 import Fade from "~/components/Fade";
+import { ModelSelectionProvider } from "~/components/ModelSelectionContext";
 import { determineSidebarContext } from "~/components/Sidebar/components/SidebarContext";
 import { Tab, Tabs } from "~/components/Tabs";
 import useCurrentUser from "~/hooks/useCurrentUser";
@@ -24,14 +26,14 @@ type Props = {
 type TabType = "children" | "backlinks";
 
 function References({ document }: Props) {
-  const { documents } = useStores();
+  const { documents, policies } = useStores();
   const user = useCurrentUser({ rejectOnEmpty: false });
   const locationSidebarContext = useLocationSidebarContext();
   const { sharedTree, isShare } = useShare();
   const [activeTab, setActiveTab] = useState<TabType>("children");
   const isJustCreated = useMemo(
     () => document.isJustCreated,
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    // oxlint-disable-next-line react-hooks/exhaustive-deps
     [document.id]
   );
 
@@ -43,6 +45,15 @@ function References({ document }: Props) {
 
   const children = useChildren(document, sharedTree);
   const backlinks = useBacklinks(document, sharedTree);
+  // Only updatable children are selectable, so that is what feeds range and
+  // select-all; per-item checkboxes are gated on the same ability.
+  const selectableChildIds = useMemo(
+    () =>
+      children
+        .filter((node) => policies.abilities(node.id).update)
+        .map((node) => node.id),
+    [children, policies]
+  );
   const can = usePolicy(document);
   const showBacklinks = !!backlinks.length;
   const showChildDocuments = !!children.length;
@@ -56,6 +67,30 @@ function References({ document }: Props) {
       children.length + (showNewChildDocument ? 1 : 0)
     ) * 40;
   const Component = shouldFade.current ? Fade : Fragment;
+
+  const childList = (
+    <List $active={!isBacklinksTab}>
+      {children.map((node) => {
+        // If we have the document in the store already then use it to get the extra
+        // contextual info, otherwise the collection node will do (only has title and id)
+        const document = documents.get(node.id);
+        return (
+          <ReferenceListItem
+            key={node.id}
+            document={document || node}
+            showCollection={false}
+            sidebarContext={locationSidebarContext}
+          />
+        );
+      })}
+      {showNewChildDocument && (
+        <NewChildReferenceListItem
+          parentDocumentId={document.id}
+          sidebarContext={locationSidebarContext}
+        />
+      )}
+    </List>
+  );
 
   return showBacklinks || showChildDocuments ? (
     <Component>
@@ -106,29 +141,18 @@ function References({ document }: Props) {
             })}
           </List>
         )}
-        {showChildDocuments && (
-          <List $active={!isBacklinksTab}>
-            {children.map((node) => {
-              // If we have the document in the store already then use it to get the extra
-              // contextual info, otherwise the collection node will do (only has title and id)
-              const document = documents.get(node.id);
-              return (
-                <ReferenceListItem
-                  key={node.id}
-                  document={document || node}
-                  showCollection={false}
-                  sidebarContext={locationSidebarContext}
-                />
-              );
-            })}
-            {showNewChildDocument && (
-              <NewChildReferenceListItem
-                parentDocumentId={document.id}
-                sidebarContext={locationSidebarContext}
-              />
-            )}
-          </List>
-        )}
+        {showChildDocuments &&
+          (isShare ? (
+            childList
+          ) : (
+            // Multi-select is not offered on publicly shared pages.
+            <ModelSelectionProvider
+              items={selectableChildIds}
+              toolbar={<DocumentSelectionToolbar />}
+            >
+              {childList}
+            </ModelSelectionProvider>
+          ))}
       </Content>
     </Component>
   ) : null;
@@ -178,11 +202,11 @@ function useChildren(
 function useBacklinks(
   document: Document,
   sharedTree: NavigationNode | undefined
-): Document[] {
+): (Document | NavigationNode)[] {
   if (sharedTree) {
     return flattenTree(sharedTree).filter((node) =>
       document.backlinkIds?.includes(node.id)
-    ) as Document[];
+    );
   }
   return document.backlinks;
 }

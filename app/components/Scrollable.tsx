@@ -1,6 +1,6 @@
 import { observer } from "mobx-react";
 import * as React from "react";
-import { mergeRefs } from "react-merge-refs";
+import { useMergeRefs } from "react-merge-refs";
 import styled, { css } from "styled-components";
 import { hideScrollbars } from "@shared/styles";
 
@@ -19,30 +19,28 @@ type Props = React.HTMLAttributes<HTMLDivElement> & {
   flex?: boolean;
   /** Custom overflow style */
   overflow?: string;
+  /** Ref to the scrollable div element */
+  ref?: React.Ref<HTMLDivElement>;
 };
 
 /**
  * A scrollable container component with optional shadow indicators and custom scrollbar styling.
  *
  * @param props - component properties.
- * @param ref - forwarded ref to the scrollable div element.
  * @returns the scrollable container element.
  */
-function Scrollable(
-  {
-    shadow,
-    topShadow,
-    bottomShadow,
-    hiddenScrollbars,
-    fadeTo,
-    flex,
-    overflow,
-    children,
-    ...rest
-  }: Props,
-  ref: React.Ref<HTMLDivElement>
-) {
-  const localRef = React.useRef<HTMLDivElement>(null);
+function Scrollable({
+  shadow,
+  topShadow,
+  bottomShadow,
+  hiddenScrollbars,
+  fadeTo,
+  flex,
+  overflow,
+  children,
+  ref,
+  ...rest
+}: Props) {
   const [topShadowVisible, setTopShadow] = React.useState(false);
   const [bottomShadowVisible, setBottomShadow] = React.useState(false);
 
@@ -54,44 +52,57 @@ function Scrollable(
   const trackTop = !!(shadow || topShadow || fadeTop);
   const trackBottom = !!(shadow || bottomShadow || fadeBottom);
 
-  const updateShadows = React.useCallback(() => {
-    const c = localRef.current;
-    if (!c) {
-      return;
-    }
-    const scrollTop = c.scrollTop;
-    setTopShadow(trackTop && scrollTop > 0);
+  const updateShadows = React.useCallback(
+    (c: HTMLDivElement) => {
+      const scrollTop = c.scrollTop;
+      setTopShadow(trackTop && scrollTop > 0);
 
-    const wrapperHeight = c.scrollHeight - c.clientHeight;
-    setBottomShadow(trackBottom && wrapperHeight - scrollTop > 1);
-  }, [trackTop, trackBottom]);
+      const wrapperHeight = c.scrollHeight - c.clientHeight;
+      setBottomShadow(trackBottom && wrapperHeight - scrollTop > 1);
+    },
+    [trackTop, trackBottom]
+  );
 
-  React.useEffect(() => {
-    const c = localRef.current;
-    if (!c) {
-      return;
-    }
+  const handleScroll = React.useCallback(
+    (event: React.UIEvent<HTMLDivElement>) => {
+      updateShadows(event.currentTarget);
+    },
+    [updateShadows]
+  );
 
-    updateShadows();
+  // Observe the container and its children for size changes.
+  const observeRef = React.useCallback(
+    (c: HTMLDivElement | null) => {
+      if (!c) {
+        return;
+      }
 
-    const observer = new ResizeObserver(updateShadows);
-    observer.observe(c);
+      updateShadows(c);
 
-    for (const child of Array.from(c.children)) {
-      observer.observe(child);
-    }
+      const observer = new ResizeObserver(() => updateShadows(c));
+      observer.observe(c);
 
-    return () => observer.disconnect();
-  }, [updateShadows]);
+      for (const child of Array.from(c.children)) {
+        observer.observe(child);
+      }
+
+      return () => observer.disconnect();
+    },
+    [updateShadows]
+  );
+
+  const mergedRef = useMergeRefs([observeRef, ref]);
 
   return (
     <Wrapper
-      ref={mergeRefs([localRef, ref])}
-      onScroll={updateShadows}
+      ref={mergedRef}
+      onScroll={handleScroll}
       $flex={flex}
       $hiddenScrollbars={hiddenScrollbars}
-      $topShadowVisible={topShadowVisible && !fadeTop}
-      $bottomShadowVisible={bottomShadowVisible && !fadeBottom}
+      $topShadow={trackTop && !fadeTop}
+      $bottomShadow={trackBottom && !fadeBottom}
+      $topShadowVisible={topShadowVisible}
+      $bottomShadowVisible={bottomShadowVisible}
       $overflow={overflow}
       {...rest}
     >
@@ -136,9 +147,26 @@ const Fade = styled.div<{
   z-index: 1;
 `;
 
+// Sticky pseudo-elements draw above children with a background, which cover an inset box-shadow.
+const shadowLine = css`
+  content: "";
+  display: block;
+  position: sticky;
+  z-index: 2;
+  flex-shrink: 0;
+  height: 1px;
+  pointer-events: none;
+  /* Extends the line across the padding without changing the layout. */
+  border-image: linear-gradient(rgba(0, 0, 0, 0.1), rgba(0, 0, 0, 0.1)) fill 0 /
+    0 / 0 100vw;
+  transition: opacity 100ms ease-in-out;
+`;
+
 const Wrapper = styled.div<{
   $flex?: boolean;
   $fadeTo?: string;
+  $topShadow?: boolean;
+  $bottomShadow?: boolean;
   $topShadowVisible?: boolean;
   $bottomShadowVisible?: boolean;
   $hiddenScrollbars?: boolean;
@@ -152,24 +180,30 @@ const Wrapper = styled.div<{
   overflow-x: ${(props) => (props.$overflow ? props.$overflow : "hidden")};
   overscroll-behavior: none;
   -webkit-overflow-scrolling: touch;
-  box-shadow: ${(props) => {
-    if (props.$topShadowVisible && props.$bottomShadowVisible) {
-      return "0 1px inset rgba(0,0,0,.1), 0 -1px inset rgba(0,0,0,.1)";
-    }
 
-    if (props.$topShadowVisible) {
-      return "0 1px inset rgba(0,0,0,.1)";
-    }
+  ${(props) =>
+    props.$topShadow &&
+    css`
+      &::before {
+        ${shadowLine}
+        top: 0;
+        margin-bottom: -1px;
+        opacity: ${props.$topShadowVisible ? 1 : 0};
+      }
+    `}
 
-    if (props.$bottomShadowVisible) {
-      return "0 -1px inset rgba(0,0,0,.1)";
-    }
-
-    return "none";
-  }};
-  transition: box-shadow 100ms ease-in-out;
+  ${(props) =>
+    props.$bottomShadow &&
+    css`
+      &::after {
+        ${shadowLine}
+        bottom: 0;
+        margin-top: -1px;
+        opacity: ${props.$bottomShadowVisible ? 1 : 0};
+      }
+    `}
 
   ${(props) => props.$hiddenScrollbars && hideScrollbars()}
 `;
 
-export default observer(React.forwardRef(Scrollable));
+export default observer(Scrollable);

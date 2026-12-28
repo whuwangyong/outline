@@ -1,9 +1,10 @@
 import { t } from "i18next";
 import { action } from "mobx";
 import { PlusIcon } from "outline-icons";
+import type { Node } from "prosemirror-model";
 import { Plugin } from "prosemirror-state";
 import { Decoration, DecorationSet } from "prosemirror-view";
-import ReactDOM from "react-dom";
+import { createRoot } from "react-dom/client";
 import type { WidgetProps } from "@shared/editor/lib/Extension";
 import { PlaceholderPlugin } from "@shared/editor/plugins/PlaceholderPlugin";
 import { findParentNode } from "@shared/editor/queries/findParentNode";
@@ -29,7 +30,7 @@ export default class BlockMenuExtension extends Suggestion {
     const button = document.createElement("button");
     button.className = "block-menu-trigger";
     button.type = "button";
-    ReactDOM.render(<PlusIcon />, button);
+    createRoot(button).render(<PlusIcon />);
 
     return [
       ...super.plugins,
@@ -76,25 +77,21 @@ export default class BlockMenuExtension extends Suggestion {
           },
         },
       }),
-      new PlaceholderPlugin([
-        {
-          condition: ({ node, $start, textContent, state }) =>
-            $start.depth === 1 &&
-            state.selection.$from.pos === $start.pos + node.content.size &&
-            !!textContent &&
-            node.childCount === 0 &&
-            node.textContent === "",
-          text: `${t("Type '/' to insert")}…`,
-        },
-        {
-          condition: ({ node, $start, state }) =>
-            $start.depth === 1 &&
-            state.selection.$from.pos === $start.pos + node.content.size &&
-            node.textContent === "/" &&
-            node.firstChild?.marks.length === 0,
-          text: `  ${t("Keep typing to filter")}…`,
-        },
-      ]),
+      new PlaceholderPlugin({
+        scope: "selection",
+        placeholders: [
+          {
+            condition: ({ node, state }) =>
+              node.childCount === 0 && hasText(state.doc),
+            text: `${t("Type '/' to insert")}…`,
+          },
+          {
+            condition: ({ node }) =>
+              node.textContent === "/" && node.firstChild?.marks.length === 0,
+            text: `  ${t("Keep typing to filter")}…`,
+          },
+        ],
+      }),
     ];
   }
 
@@ -123,9 +120,19 @@ export default class BlockMenuExtension extends Suggestion {
         uploadFile={props.uploadFile}
         onFileUploadStart={props.onFileUploadStart}
         onFileUploadStop={props.onFileUploadStop}
-        onFileUploadProgress={props.onFileUploadProgress}
         embeds={props.embeds}
       />
     );
   };
+}
+
+/** Checks for text, including leaf text, without building the whole document string. */
+function hasText(node: Node): boolean {
+  if (node.isText) {
+    return !!node.text;
+  }
+  if (node.isLeaf) {
+    return !!node.type.spec.leafText?.(node);
+  }
+  return node.content.content.some(hasText);
 }

@@ -6,6 +6,10 @@ import {
   CollectionStatusFilter,
   FileOperationFormat,
 } from "@shared/types";
+import {
+  CollectionValidation,
+  DeprecationValidation,
+} from "@shared/validations";
 import { Collection } from "@server/models";
 import { zodIconType, zodIdType, zodShareIdType } from "@server/utils/zod";
 import { ValidateColor, ValidateIndex } from "@server/validation";
@@ -58,6 +62,11 @@ export const CollectionsCreateSchema = BaseSchema.extend({
       templateManagement: z
         .enum([CollectionPermission.Admin, CollectionPermission.ReadWrite])
         .prefault(CollectionPermission.Admin),
+      /** IDs of the users that own the collection */
+      ownerIds: z
+        .array(z.uuid())
+        .max(CollectionValidation.maxOwners)
+        .optional(),
     })
     .refine(refineBodyContent, bodyContentError),
 });
@@ -116,9 +125,9 @@ export type CollectionsImportReq = z.infer<typeof CollectionsImportSchema>;
 export const CollectionsAddGroupSchema = BaseSchema.extend({
   body: BaseIdSchema.extend({
     groupId: z.uuid(),
-    permission: z
-      .enum(CollectionPermission)
-      .prefault(CollectionPermission.ReadWrite),
+    permission: z.enum(CollectionPermission).optional(),
+    /** Whether to notify the group members, defaults to true */
+    notify: z.boolean().default(true),
   }),
 });
 
@@ -138,8 +147,18 @@ export const CollectionsAddUserSchema = BaseSchema.extend({
   body: BaseIdSchema.extend({
     userId: z.uuid(),
     permission: z.enum(CollectionPermission).optional(),
+    /** Whether the user is an owner of the collection, owners can manage it */
+    owner: z.boolean().optional(),
+    /** Whether to notify the added user, defaults to true */
+    notify: z.boolean().default(true),
   }),
-});
+}).refine(
+  (req) =>
+    !req.body.owner ||
+    req.body.permission === undefined ||
+    req.body.permission === CollectionPermission.Admin,
+  { message: "Owners must have the manage permission" }
+);
 
 export type CollectionsAddUserReq = z.infer<typeof CollectionsAddUserSchema>;
 
@@ -191,6 +210,12 @@ export type CollectionsExportAllReq = z.infer<
 
 export const CollectionsUpdateSchema = BaseSchema.extend({
   body: BaseIdSchema.extend({
+    /** The reason the collection is archived. */
+    deprecatedReason: z
+      .string()
+      .trim()
+      .max(DeprecationValidation.maxReasonLength)
+      .nullish(),
     name: z.string().optional(),
     description: z.string().nullish(),
     data: ProsemirrorSchema({ allowEmpty: true }).nullish(),
@@ -211,6 +236,8 @@ export const CollectionsUpdateSchema = BaseSchema.extend({
     templateManagement: z
       .enum([CollectionPermission.Admin, CollectionPermission.ReadWrite])
       .optional(),
+    /** IDs of the users that own the collection */
+    ownerIds: z.array(z.uuid()).max(CollectionValidation.maxOwners).optional(),
   }).refine(refineBodyContent, bodyContentError),
 });
 
@@ -261,13 +288,27 @@ export const CollectionsListSchema = BaseSchema.extend({
 export type CollectionsListReq = z.infer<typeof CollectionsListSchema>;
 
 export const CollectionsDeleteSchema = BaseSchema.extend({
-  body: BaseIdSchema,
+  body: BaseIdSchema.extend({
+    /** The reason for deleting the collection. */
+    reason: z
+      .string()
+      .trim()
+      .max(DeprecationValidation.maxReasonLength)
+      .nullish(),
+  }),
 });
 
 export type CollectionsDeleteReq = z.infer<typeof CollectionsDeleteSchema>;
 
 export const CollectionsArchiveSchema = BaseSchema.extend({
-  body: BaseIdSchema,
+  body: BaseIdSchema.extend({
+    /** The reason for archiving the collection. */
+    reason: z
+      .string()
+      .trim()
+      .max(DeprecationValidation.maxReasonLength)
+      .nullish(),
+  }),
 });
 
 export type CollectionsArchiveReq = z.infer<typeof CollectionsArchiveSchema>;

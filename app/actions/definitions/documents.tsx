@@ -7,7 +7,6 @@ import {
   StarredIcon,
   PrintIcon,
   UnstarredIcon,
-  DocumentIcon,
   NewDocumentIcon,
   ShapesIcon,
   ImportIcon,
@@ -42,6 +41,7 @@ import {
   PDFIcon,
 } from "outline-icons";
 import { toast } from "sonner";
+import { showPublicLinkCopiedToast } from "~/components/Sharing/components/toasts";
 import Icon from "@shared/components/Icon";
 import type { NavigationNode } from "@shared/types";
 import {
@@ -54,6 +54,7 @@ import { isMobile } from "@shared/utils/browser";
 import { Week } from "@shared/utils/time";
 import type UserMembership from "~/models/UserMembership";
 import Document from "~/models/Document";
+import Badge from "~/components/Badge";
 import { client } from "~/utils/ApiClient";
 import DocumentDelete from "~/scenes/DocumentDelete";
 import { ProsemirrorHelper } from "~/models/helpers/ProsemirrorHelper";
@@ -62,6 +63,7 @@ import DocumentPublish from "~/scenes/DocumentPublish";
 import DeleteDocumentsInTrash from "~/scenes/Trash/components/DeleteDocumentsInTrash";
 import ConfirmationDialog from "~/components/ConfirmationDialog";
 import { DialogTitle } from "~/components/DialogTitle";
+import { DocumentArchiveDialog } from "~/components/DocumentArchiveDialog";
 import DocumentCopy from "~/components/DocumentExplorer/DocumentCopy";
 import MarkdownIcon from "~/components/Icons/MarkdownIcon";
 import { ImportDocumentDialog } from "~/components/ImportDocumentDialog";
@@ -111,13 +113,15 @@ import type {
   ActionGroup,
   ActionSeparator as TActionSeparator,
 } from "~/types";
-import lazyWithRetry from "~/utils/lazyWithRetry";
+import lazyWithRetry from "@shared/utils/lazyWithRetry";
 import env from "~/env";
 import { isMac, isWindows } from "@shared/utils/browser";
 import isCloudHosted from "~/utils/isCloudHosted";
 import DocumentMove from "~/components/DocumentExplorer/DocumentMove";
+import { DocumentIcon } from "~/components/Icons/DocumentIcon";
 
-const Insights = lazyWithRetry(
+/** Lazy insights dialog, exported so that triggers can preload it. */
+export const Insights = lazyWithRetry(
   () => import("~/scenes/Document/components/Insights")
 );
 const SharePopover = lazyWithRetry(
@@ -150,10 +154,11 @@ export const openDocument = createActionWithChildren({
       .filter((item) => !recentIds.has(item.id))
       .map((item) => {
         const document = stores.documents.get(item.id);
+        const path = item instanceof Document ? item.path : item.url;
         return createInternalLinkAction({
-          // Note: using url which includes the slug rather than id here to bust
+          // Note: using path which includes the slug rather than id here to bust
           // cache if the document is renamed
-          id: item.url,
+          id: path,
           name: item.title,
           description: document
             ? documentBreadcrumbText(document, t)
@@ -165,10 +170,13 @@ export const openDocument = createActionWithChildren({
               color={item.color ?? undefined}
             />
           ) : (
-            <DocumentIcon outline={item.isDraft} />
+            <DocumentIcon empty={document?.isEmpty} />
           ),
+          badge: document?.isArchived ? (
+            <Badge>{t("Archived")}</Badge>
+          ) : undefined,
           section: DocumentSection,
-          to: item.url,
+          to: path,
         });
       });
   },
@@ -490,7 +498,7 @@ export const starDocument = createAction({
       (document) => document.star(),
       (documents, succeeded, t) =>
         documents.length > 1
-          ? t("{{ count }} documents starred", { count: succeeded })
+          ? t("{{ count }} document starred", { count: succeeded })
           : undefined
     );
     setPersistedState(getHeaderExpandedKey("starred"), true);
@@ -518,7 +526,7 @@ export const unstarDocument = createAction({
       (document) => document.unstar(),
       (documents, succeeded, t) =>
         documents.length > 1
-          ? t("{{ count }} documents unstarred", { count: succeeded })
+          ? t("{{ count }} document unstarred", { count: succeeded })
           : undefined
     ),
 });
@@ -586,7 +594,7 @@ export const unpublishDocument = createAction({
           ? t("Unpublished {{ documentName }}", {
               documentName: documents[0].noun,
             })
-          : t("{{ count }} documents unpublished", { count: succeeded })
+          : t("{{ count }} document unpublished", { count: succeeded })
     ),
 });
 
@@ -719,10 +727,20 @@ export const shareDocument = createAction({
   },
 });
 
+/** Shows a file extension at the end of menu items only. */
+const fileExtensionHint =
+  (extension: string) =>
+  ({ isMenu }: ActionContext) =>
+    isMenu ? extension : undefined;
+
 export const downloadDocumentAsMarkdown = createAction({
-  name: ({ t, isMenu }) => (isMenu ? t("Markdown") : t("Download as Markdown")),
+  name: ({ t, isMenu }) =>
+    isMenu
+      ? t("Markdown")
+      : t("Download as {{ format }}", { format: t("Markdown") }),
   analyticsName: "Download document as Markdown",
   section: ActiveDocumentSection,
+  badge: fileExtensionHint(".md"),
   keywords: "md markdown export download",
   icon: <MarkdownIcon />,
   iconInContextMenu: false,
@@ -741,9 +759,11 @@ export const downloadDocumentAsMarkdown = createAction({
 });
 
 export const downloadDocumentAsHTML = createAction({
-  name: ({ t, isMenu }) => (isMenu ? t("HTML") : t("Download as HTML")),
+  name: ({ t, isMenu }) =>
+    isMenu ? t("HTML") : t("Download as {{ format }}", { format: t("HTML") }),
   analyticsName: "Download document as HTML",
   section: ActiveDocumentSection,
+  badge: fileExtensionHint(".html"),
   keywords: "xml html export download",
   icon: <CodeIcon />,
   iconInContextMenu: false,
@@ -763,9 +783,12 @@ export const downloadDocumentAsHTML = createAction({
 
 export const downloadDocumentAsTextBundle = createAction({
   name: ({ t, isMenu }) =>
-    isMenu ? t("TextBundle") : t("Download as TextBundle"),
+    isMenu
+      ? t("TextBundle")
+      : t("Download as {{ format }}", { format: t("TextBundle") }),
   analyticsName: "Download document as TextBundle",
   section: ActiveDocumentSection,
+  badge: fileExtensionHint(".textpack"),
   keywords: "textbundle textpack bear ulysses export download",
   icon: <ArchiveIcon />,
   iconInContextMenu: false,
@@ -783,10 +806,37 @@ export const downloadDocumentAsTextBundle = createAction({
   },
 });
 
+export const downloadDocumentAsWord = createAction({
+  name: ({ t, isMenu }) =>
+    isMenu ? t("Word") : t("Download as {{ format }}", { format: t("Word") }),
+  analyticsName: "Download document as Word",
+  section: ActiveDocumentSection,
+  badge: fileExtensionHint(".docx"),
+  keywords: "docx word office export download",
+  icon: <DocumentIcon />,
+  iconInContextMenu: false,
+  visible: ({ activeDocumentId, stores }) =>
+    !!activeDocumentId && stores.policies.abilities(activeDocumentId).download,
+  perform: async ({ activeDocumentId, stores }) => {
+    if (!activeDocumentId) {
+      return;
+    }
+
+    // Word export is one file, so nested documents are not included.
+    const document = stores.documents.get(activeDocumentId);
+    await document?.download({
+      contentType: ExportContentType.Docx,
+      includeChildDocuments: false,
+    });
+  },
+});
+
 export const downloadDocumentAsPDF = createAction({
-  name: ({ t, isMenu }) => (isMenu ? t("PDF") : t("Download as PDF")),
+  name: ({ t, isMenu }) =>
+    isMenu ? t("PDF") : t("Download as {{ format }}", { format: t("PDF") }),
   analyticsName: "Download document as PDF",
   section: ActiveDocumentSection,
+  badge: fileExtensionHint(".pdf"),
   keywords: "pdf export download",
   icon: <PDFIcon />,
   iconInContextMenu: false,
@@ -858,7 +908,7 @@ export const copyDocumentShareLink = createAction({
   iconInContextMenu: false,
   visible: ({ activeDocumentId, stores }) =>
     !!activeDocumentId &&
-    !!stores.shares.getByDocumentId(activeDocumentId)?.published,
+    !!stores.shares.getByDocumentId(activeDocumentId)?.isActive,
   perform: ({ stores, activeDocumentId, t }) => {
     if (!activeDocumentId) {
       return;
@@ -866,7 +916,7 @@ export const copyDocumentShareLink = createAction({
     const share = stores.shares.getByDocumentId(activeDocumentId);
     if (share) {
       copy(share.url);
-      toast.success(t("Link copied to clipboard"));
+      showPublicLinkCopiedToast(share, t);
     }
   },
 });
@@ -975,7 +1025,7 @@ export const pinDocumentToCollection = createAction({
       (documents, succeeded, t) =>
         documents.length === 1
           ? t("Pinned to collection")
-          : t("{{ count }} documents pinned", { count: succeeded })
+          : t("{{ count }} document pinned", { count: succeeded })
     ),
 });
 
@@ -1036,7 +1086,7 @@ export const unpinDocument = createAction({
       (documents, succeeded, t) =>
         documents.length === 1
           ? t("Unpinned")
-          : t("{{ count }} documents unpinned", { count: succeeded })
+          : t("{{ count }} document unpinned", { count: succeeded })
     ),
 });
 
@@ -1150,6 +1200,7 @@ export const printDocument = createAction({
   name: ({ t, isMenu }) => (isMenu ? t("Print") : t("Print document")),
   analyticsName: "Print document",
   section: ActiveDocumentSection,
+  shortcut: ["Meta+P"],
   icon: <PrintIcon />,
   iconInContextMenu: false,
   visible: ({ activeDocumentId }) => !!(activeDocumentId && window.print),
@@ -1168,6 +1219,7 @@ export const exportDocument = createActionWithChildren({
     downloadDocumentAsMarkdown,
     downloadDocumentAsHTML,
     downloadDocumentAsTextBundle,
+    downloadDocumentAsWord,
     downloadDocumentAsPDF,
     ActionSeparator,
     printDocument,
@@ -1358,13 +1410,14 @@ export const searchDocumentsForQueryActionFactory = (query: string) =>
   createInternalLinkAction({
     id: "search",
     name: ({ t }) =>
-      t(`Search documents for "{{searchQuery}}"`, { searchQuery: query }),
+      t("Search documents for “{{ searchQuery }}”", { searchQuery: query }),
     analyticsName: "Search documents",
     section: SearchResultsSection,
     priority: -1,
     icon: <SearchIcon />,
     to: searchPath({ query }),
-    visible: ({ location }) => location.pathname !== searchPath(),
+    visible: ({ location, isMCP }) =>
+      !isMCP && location.pathname !== searchPath(),
   });
 
 export const moveDocumentToCollection = createAction({
@@ -1373,31 +1426,32 @@ export const moveDocumentToCollection = createAction({
   section: ActiveDocumentSection,
   icon: <MoveIcon />,
   iconInContextMenu: false,
-  visible: ({ activeDocumentId, stores }) => {
-    if (!activeDocumentId) {
-      return false;
+  visible: (context) =>
+    everyActiveModel(
+      context,
+      Document,
+      (document) => !!context.stores.policies.abilities(document.id).move
+    ),
+  perform: ({ getActiveModels, stores, t }) => {
+    const documents = getActiveModels(Document);
+    if (!documents.length) {
+      return;
     }
-    return !!stores.policies.abilities(activeDocumentId).move;
-  },
-  perform: ({ activeDocumentId, stores, t }) => {
-    if (activeDocumentId) {
-      const document = stores.documents.get(activeDocumentId);
-      if (!document) {
-        return;
-      }
 
-      stores.dialogs.openModal({
-        title: (
+    stores.dialogs.openModal({
+      title:
+        documents.length === 1 ? (
           <DialogTitle
             title={t("Move {{ documentType }}", {
-              documentType: document.noun,
+              documentType: documents[0].noun,
             })}
-            model={document}
+            model={documents[0]}
           />
+        ) : (
+          t("Move {{ count }} document", { count: documents.length })
         ),
-        content: <DocumentMove document={document} />,
-      });
-    }
+      content: <DocumentMove documents={documents} />,
+    });
   },
 });
 
@@ -1406,16 +1460,7 @@ export const moveDocument = createAction({
   analyticsName: "Move document",
   section: ActiveDocumentSection,
   icon: <MoveIcon />,
-  visible: ({ activeDocumentId, stores }) => {
-    if (!activeDocumentId) {
-      return false;
-    }
-    const document = stores.documents.get(activeDocumentId);
-    if (!document) {
-      return false;
-    }
-    return !!stores.policies.abilities(activeDocumentId).move;
-  },
+  visible: moveDocumentToCollection.visible,
   perform: moveDocumentToCollection.perform,
 });
 
@@ -1449,29 +1494,21 @@ export const archiveDocument = createAction({
           })
         ),
       content: (
-        <ConfirmationDialog
-          onSubmit={async () => {
+        <DocumentArchiveDialog
+          count={documents.length}
+          onSubmit={async (reason) => {
             const succeeded = await performBatch(documents, (document) =>
-              document.archive()
+              document.archive({ reason })
             );
             if (succeeded) {
               toast.success(
                 documents.length === 1
                   ? t("Document archived")
-                  : t("{{ count }} documents archived", { count: succeeded })
+                  : t("{{ count }} document archived", { count: succeeded })
               );
             }
           }}
-          savingText={`${t("Archiving")}…`}
-        >
-          {documents.length === 1
-            ? t(
-                "Archiving this document will remove it from the collection and search results."
-              )
-            : t(
-                "Archiving these documents will remove them from their collections and search results."
-              )}
-        </ConfirmationDialog>
+        />
       ),
     });
   },
@@ -1500,7 +1537,7 @@ export const restoreDocument = createAction({
           ? t("{{ documentName }} restored", {
               documentName: capitalize(documents[0].noun),
             })
-          : t("{{ count }} documents restored", { count: succeeded })
+          : t("{{ count }} document restored", { count: succeeded })
     ),
 });
 
@@ -1537,7 +1574,7 @@ export const restoreDocumentToCollection = createActionWithChildren({
     const actions = collections.orderedData.map((collection) => {
       const can = policies.abilities(collection.id);
       return createAction({
-        name: collection.name,
+        name: collection.displayName,
         section: ActiveDocumentSection,
         icon: <CollectionIcon collection={collection} />,
         visible: can.createDocument,
@@ -1610,7 +1647,7 @@ export const deleteDocument = createAction({
             );
             if (succeeded) {
               toast.success(
-                t("{{ count }} documents moved to trash", { count: succeeded })
+                t("{{ count }} document moved to trash", { count: succeeded })
               );
             }
           }}
@@ -1789,11 +1826,10 @@ export const toggleDocumentStats = createAction({
       return;
     }
 
-    user.setPreference(
+    await user.savePreference(
       UserPreference.ShowDocumentStats,
       !user.getPreference(UserPreference.ShowDocumentStats)
     );
-    await user.save();
   },
 });
 
@@ -1816,12 +1852,9 @@ const headingPrefixNames: Record<HeadingPrefixStyle, (t: TFunction) => string> =
 const changeHeadingPrefixFactory = (style: HeadingPrefixStyle) =>
   createAction({
     name: ({ t }) => headingPrefixNames[style](t),
-    // The example is displayed in the shortcut slot of menu items, but must
-    // not be set on the command bar action where shortcuts are registered as
-    // key sequences.
-    shortcut: ({ isMenu }) =>
+    badge: ({ isMenu }) =>
       isMenu && headingPrefixExamples[style]
-        ? [headingPrefixExamples[style]]
+        ? headingPrefixExamples[style]
         : undefined,
     keywords: headingPrefixExamples[style],
     analyticsName: "Change heading numbering",
@@ -1842,8 +1875,7 @@ const changeHeadingPrefixFactory = (style: HeadingPrefixStyle) =>
       if (!document) {
         return;
       }
-      document.setPreference(DocumentPreference.HeadingPrefix, style);
-      await document.save();
+      await document.savePreference(DocumentPreference.HeadingPrefix, style);
     },
   });
 
@@ -1937,6 +1969,7 @@ export const rootDocumentActions = [
   downloadDocumentAsMarkdown,
   downloadDocumentAsHTML,
   downloadDocumentAsTextBundle,
+  downloadDocumentAsWord,
   downloadDocumentAsPDF,
   copyDocumentLink,
   copyDocumentShareLink,

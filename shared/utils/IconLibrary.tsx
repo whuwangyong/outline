@@ -173,7 +173,9 @@ import {
 } from "outline-icons";
 import * as React from "react";
 import styled from "styled-components";
+import { words } from "es-toolkit";
 import LetterIcon from "../components/LetterIcon";
+import { wordPrefixSearch } from "./wordPrefixSearch";
 
 type IconMapping = {
   component: React.ComponentType<FAProps>;
@@ -185,6 +187,7 @@ type FAProps = {
   size?: number;
   className?: string;
   style?: React.CSSProperties;
+  children?: React.ReactNode;
 };
 
 export class IconLibrary {
@@ -228,17 +231,11 @@ export class IconLibrary {
    * @returns The icon results.
    */
   public static findIcons(query: string) {
-    return Object.keys(this.mapping)
-      .map((key) => {
-        const icon = this.mapping[key];
-        const keywords = `${icon.keywords ?? ""} ${key}`;
-
-        if (keywords.includes(query.toLocaleLowerCase())) {
-          return key;
-        }
-        return undefined;
-      })
-      .filter((icon: string | undefined): icon is string => !!icon);
+    return wordPrefixSearch(Object.keys(this.mapping), query, (key) => [
+      key.toLowerCase(),
+      ...words(key).map((word) => word.toLowerCase()),
+      ...(this.mapping[key].keywords?.split(" ") ?? []),
+    ]);
   }
 
   /**
@@ -606,6 +603,7 @@ export class IconLibrary {
 
 const FontAwesomeWrapper = styled.span<{ size: number }>`
   display: flex;
+  flex-shrink: 0;
   align-items: center;
   justify-content: center;
   width: ${(props) => props.size}px;

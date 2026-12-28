@@ -1,8 +1,8 @@
-import { LRUCache } from "./LRUCache";
+import { LRUCache, type LRUCacheOptions } from "./LRUCache";
 
 describe("LRUCache", () => {
   it("stores and retrieves values", () => {
-    const cache = new LRUCache<number>({ max: 3 });
+    const cache = new LRUCache<number>({ max: 3, storage: "memory" });
     cache.set("a", 1);
 
     expect(cache.get("a")).toBe(1);
@@ -11,7 +11,7 @@ describe("LRUCache", () => {
   });
 
   it("evicts the least recently used entry when over max", () => {
-    const cache = new LRUCache<number>({ max: 2 });
+    const cache = new LRUCache<number>({ max: 2, storage: "memory" });
     cache.set("a", 1);
     cache.set("b", 2);
     cache.set("c", 3);
@@ -23,7 +23,7 @@ describe("LRUCache", () => {
   });
 
   it("marks an entry as recently used when read", () => {
-    const cache = new LRUCache<number>({ max: 2 });
+    const cache = new LRUCache<number>({ max: 2, storage: "memory" });
     cache.set("a", 1);
     cache.set("b", 2);
     cache.get("a");
@@ -34,7 +34,7 @@ describe("LRUCache", () => {
   });
 
   it("overwrites without growing", () => {
-    const cache = new LRUCache<number>({ max: 2 });
+    const cache = new LRUCache<number>({ max: 2, storage: "memory" });
     cache.set("a", 1);
     cache.set("a", 2);
 
@@ -43,7 +43,7 @@ describe("LRUCache", () => {
   });
 
   it("deletes and clears entries", () => {
-    const cache = new LRUCache<number>({ max: 3 });
+    const cache = new LRUCache<number>({ max: 3, storage: "memory" });
     cache.set("a", 1);
     cache.set("b", 2);
 
@@ -64,7 +64,7 @@ describe("LRUCache", () => {
       const cache = new LRUCache<string>({
         max: 1,
         namespace: "test",
-        persistToSession: true,
+        storage: "sessionStorage",
       });
       cache.set("a", "one");
       cache.set("b", "two");
@@ -77,13 +77,14 @@ describe("LRUCache", () => {
   describe.runIf(hasStorage)("with persistence", () => {
     beforeEach(() => {
       sessionStorage.clear();
+      localStorage.clear();
     });
 
     it("restores entries from storage", () => {
       const cache = new LRUCache<string>({
         max: 3,
         namespace: "test",
-        persistToSession: true,
+        storage: "sessionStorage",
       });
       cache.set("a", "one");
       cache.set("b", "two");
@@ -91,7 +92,25 @@ describe("LRUCache", () => {
       const restored = new LRUCache<string>({
         max: 3,
         namespace: "test",
-        persistToSession: true,
+        storage: "sessionStorage",
+      });
+      expect(restored.get("a")).toBe("one");
+      expect(restored.get("b")).toBe("two");
+    });
+
+    it("restores entries from local storage", () => {
+      const cache = new LRUCache<string>({
+        max: 3,
+        namespace: "test-local",
+        storage: "localStorage",
+      });
+      cache.set("a", "one");
+      cache.set("b", "two");
+
+      const restored = new LRUCache<string>({
+        max: 3,
+        namespace: "test-local",
+        storage: "localStorage",
       });
       expect(restored.get("a")).toBe("one");
       expect(restored.get("b")).toBe("two");
@@ -101,7 +120,7 @@ describe("LRUCache", () => {
       const cache = new LRUCache<string>({
         max: 3,
         namespace: "test",
-        persistToSession: true,
+        storage: "sessionStorage",
       });
       cache.set("a", "one");
       cache.set("b", "two");
@@ -109,7 +128,7 @@ describe("LRUCache", () => {
       const restored = new LRUCache<string>({
         max: 3,
         namespace: "test",
-        persistToSession: true,
+        storage: "sessionStorage",
       });
       // Hydrating reads the index alone, so a value replaced afterwards is
       // still the one returned on first access.
@@ -126,7 +145,7 @@ describe("LRUCache", () => {
       const cache = new LRUCache<string>({
         max: 3,
         namespace: "test",
-        persistToSession: true,
+        storage: "sessionStorage",
       });
       cache.set("a", "one");
       sessionStorage.removeItem("test:a");
@@ -134,7 +153,7 @@ describe("LRUCache", () => {
       const restored = new LRUCache<string>({
         max: 3,
         namespace: "test",
-        persistToSession: true,
+        storage: "sessionStorage",
       });
       expect(restored.get("a")).toBeUndefined();
       expect(restored.size).toBe(0);
@@ -144,14 +163,14 @@ describe("LRUCache", () => {
       const cache = new LRUCache<string>({
         max: 3,
         namespace: "test",
-        persistToSession: true,
+        storage: "sessionStorage",
       });
       cache.set("a", "one");
 
       const other = new LRUCache<string>({
         max: 3,
         namespace: "other",
-        persistToSession: true,
+        storage: "sessionStorage",
       });
       expect(other.get("a")).toBeUndefined();
     });
@@ -160,7 +179,7 @@ describe("LRUCache", () => {
       const cache = new LRUCache<string>({
         max: 1,
         namespace: "test",
-        persistToSession: true,
+        storage: "sessionStorage",
       });
       cache.set("a", "one");
       cache.set("b", "two");
@@ -170,7 +189,7 @@ describe("LRUCache", () => {
       const restored = new LRUCache<string>({
         max: 1,
         namespace: "test",
-        persistToSession: true,
+        storage: "sessionStorage",
       });
       expect(restored.get("a")).toBeUndefined();
       expect(restored.get("b")).toBe("two");
@@ -180,7 +199,7 @@ describe("LRUCache", () => {
       const cache = new LRUCache<string>({
         max: 3,
         namespace: "test",
-        persistToSession: true,
+        storage: "sessionStorage",
       });
       cache.set("a", "one");
       cache.clear();
@@ -188,7 +207,7 @@ describe("LRUCache", () => {
       const restored = new LRUCache<string>({
         max: 3,
         namespace: "test",
-        persistToSession: true,
+        storage: "sessionStorage",
       });
       expect(restored.size).toBe(0);
     });
@@ -199,12 +218,65 @@ describe("LRUCache", () => {
       const cache = new LRUCache<string>({
         max: 3,
         namespace: "test",
-        persistToSession: true,
+        storage: "sessionStorage",
       });
       expect(cache.size).toBe(0);
 
       cache.set("a", "one");
       expect(cache.get("a")).toBe("one");
+    });
+
+    it("keeps entries written by another instance sharing the storage", () => {
+      const options: LRUCacheOptions = {
+        max: 2,
+        namespace: "test-tabs",
+        storage: "localStorage",
+      };
+      const tab1 = new LRUCache<string>(options);
+      const tab2 = new LRUCache<string>(options);
+
+      tab1.set("a", "one");
+      tab2.set("b", "two");
+      tab1.set("a", "uno");
+
+      expect(JSON.parse(localStorage.getItem("test-tabs:keys") ?? "")).toEqual([
+        "b",
+        "a",
+      ]);
+      expect(tab1.get("b")).toBe("two");
+
+      // Eviction removes the oldest entry across both instances.
+      tab2.set("c", "three");
+      expect(localStorage.getItem("test-tabs:a")).toBeNull();
+      expect(tab1.has("a")).toBe(false);
+      expect(tab1.get("b")).toBe("two");
+      expect(tab1.get("c")).toBe("three");
+    });
+
+    it("bounds stored values when instances share the storage", () => {
+      const options: LRUCacheOptions = {
+        max: 3,
+        namespace: "test-bound",
+        storage: "localStorage",
+      };
+      const tab1 = new LRUCache<number>(options);
+      const tab2 = new LRUCache<number>(options);
+
+      for (let i = 0; i < 10; i++) {
+        (i % 2 ? tab2 : tab1).set(`key${i}`, i);
+      }
+
+      const stored = Array.from(
+        { length: localStorage.length },
+        (_, i) => localStorage.key(i) ?? ""
+      ).filter(
+        (key) => key.startsWith("test-bound:") && key !== "test-bound:keys"
+      );
+      expect(stored.sort()).toEqual([
+        "test-bound:key7",
+        "test-bound:key8",
+        "test-bound:key9",
+      ]);
     });
   });
 });

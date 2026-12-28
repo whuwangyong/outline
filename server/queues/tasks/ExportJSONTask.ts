@@ -2,11 +2,14 @@ import type { ZipFile } from "yazl";
 import { omit } from "es-toolkit/compat";
 import type { NavigationNode } from "@shared/types";
 import env from "@server/env";
-import type { Collection, FileOperation } from "@server/models";
-import { Attachment, Document } from "@server/models";
+import type { Collection, FileOperation, User } from "@server/models";
+import { Attachment, Document, Team } from "@server/models";
+import AttachmentHelper from "@server/models/helpers/AttachmentHelper";
 import { DocumentHelper } from "@server/models/helpers/DocumentHelper";
 import { ProsemirrorHelper } from "@server/models/helpers/ProsemirrorHelper";
+import { can } from "@server/policies";
 import { presentAttachment, presentCollection } from "@server/presenters";
+import { sequelizeReadOnly } from "@server/storage/database";
 import type { CollectionJSONExport, JSONExportMetadata } from "@server/types";
 import ZipHelper from "@server/utils/ZipHelper";
 import { serializeFilename } from "@server/utils/fs";
@@ -16,9 +19,12 @@ import ExportTask from "./ExportTask";
 export default class ExportJSONTask extends ExportTask {
   public async exportCollections(
     collections: Collection[],
-    fileOperation: FileOperation
+    fileOperation: FileOperation,
+    user: User
   ) {
     const usedFilenames = new Set<string>();
+    const team = await Team.findByPk(user.teamId, { rejectOnEmpty: true });
+    const includeEmails = !!can(user, "readEmail", team);
 
     return ZipHelper.toTmpFile(async (zip) => {
       // serial to avoid overloading, slow and steady wins the race
@@ -33,7 +39,9 @@ export default class ExportJSONTask extends ExportTask {
         await this.addCollectionToArchive(
           zip,
           collection,
+          user,
           fileOperation.options?.includeAttachments ?? true,
+          includeEmails,
           filename
         );
       }
@@ -69,16 +77,19 @@ export default class ExportJSONTask extends ExportTask {
   private async addCollectionToArchive(
     zip: ZipFile,
     collection: Collection,
+    user: User,
     includeAttachments: boolean,
+    includeEmails: boolean,
     filename: string
   ) {
+    const structure = await collection.structureFor(user);
     const output: CollectionJSONExport = {
       collection: {
         ...(omit(await presentCollection(undefined, collection), [
           "url",
           "description",
         ]) as CollectionJSONExport["collection"]),
-        documentStructure: collection.documentStructure,
+        documentStructure: structure,
       },
       documents: {},
       attachments: {},
@@ -86,7 +97,7 @@ export default class ExportJSONTask extends ExportTask {
 
     const addAttachments = (attachments: Attachment[]) => {
       for (const attachment of attachments) {
-        this.addAttachmentToArchive(zip, attachment, attachment.key);
+        AttachmentHelper.addToArchive(zip, attachment, attachment.key);
 
         output.attachments[attachment.id] = {
           ...omit(presentAttachment(attachment), "url"),
@@ -97,26 +108,43 @@ export default class ExportJSONTask extends ExportTask {
 
     const addDocumentTree = async (nodes: NavigationNode[]) => {
       for (const node of nodes) {
-        const document = await Document.findByPk(node.id, {
-          includeState: true,
-        });
+        const result = await sequelizeReadOnly.transaction(
+          async (transaction) => {
+            const document = await Document.findByPk(node.id, {
+              includeState: true,
+              transaction,
+            });
 
-        if (!document) {
+            if (!document) {
+              return;
+            }
+
+            const attachmentIds = includeAttachments
+              ? ProsemirrorHelper.parseAttachmentIds(
+                  DocumentHelper.toProsemirror(document)
+                )
+              : [];
+            const attachments = attachmentIds.length
+              ? await Attachment.findAll({
+                  where: {
+                    teamId: document.teamId,
+                    id: attachmentIds,
+                  },
+                  transaction,
+                })
+              : [];
+
+            return { attachments, document };
+          }
+        );
+
+        if (!result) {
           continue;
         }
 
-        const documentAttachments = includeAttachments
-          ? await Attachment.findAll({
-              where: {
-                teamId: document.teamId,
-                id: ProsemirrorHelper.parseAttachmentIds(
-                  DocumentHelper.toProsemirror(document)
-                ),
-              },
-            })
-          : [];
+        const { attachments, document } = result;
 
-        addAttachments(documentAttachments);
+        addAttachments(attachments);
 
         output.documents[document.id] = {
           id: document.id,
@@ -124,10 +152,10 @@ export default class ExportJSONTask extends ExportTask {
           title: document.title,
           icon: document.icon,
           color: document.color,
-          data: DocumentHelper.toProsemirror(document).toJSON(),
+          data: await DocumentHelper.toJSON(document),
           createdById: document.createdById,
           createdByName: document.createdBy.name,
-          createdByEmail: document.createdBy.email,
+          createdByEmail: includeEmails ? document.createdBy.email : null,
           createdAt: document.createdAt.toISOString(),
           updatedAt: document.updatedAt.toISOString(),
           publishedAt: document.publishedAt
@@ -143,22 +171,26 @@ export default class ExportJSONTask extends ExportTask {
       }
     };
 
-    const collectionAttachments = includeAttachments
-      ? await Attachment.findAll({
-          where: {
-            teamId: collection.teamId,
-            id: ProsemirrorHelper.parseAttachmentIds(
-              DocumentHelper.toProsemirror(collection)
-            ),
-          },
-        })
+    const collectionAttachmentIds = includeAttachments
+      ? ProsemirrorHelper.parseAttachmentIds(
+          DocumentHelper.toProsemirror(collection)
+        )
+      : [];
+    const collectionAttachments = collectionAttachmentIds.length
+      ? await sequelizeReadOnly.transaction((transaction) =>
+          Attachment.findAll({
+            where: {
+              teamId: collection.teamId,
+              id: collectionAttachmentIds,
+            },
+            transaction,
+          })
+        )
       : [];
 
     addAttachments(collectionAttachments);
 
-    if (collection.documentStructure) {
-      await addDocumentTree(collection.documentStructure);
-    }
+    await addDocumentTree(structure);
 
     zip.addBuffer(
       Buffer.from(

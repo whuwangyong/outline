@@ -12,8 +12,10 @@ import type { Filter } from "@shared/helpers/FilterHelper";
 import type { SearchableModel } from "@shared/types";
 import { DirectionFilter, SortFilter } from "@shared/types";
 import { regexIndexOf, regexLastIndexOf } from "@shared/utils/string";
+import { DocumentValidation } from "@shared/validations";
 import { getUrls } from "@shared/utils/urls";
 import { ValidationError } from "@server/errors";
+import { createContext } from "@server/context";
 import Collection from "@server/models/Collection";
 import type Comment from "@server/models/Comment";
 import Document from "@server/models/Document";
@@ -39,6 +41,28 @@ type RankedDocument = Document & {
   };
 };
 
+type SearchWhere = WhereOptions<Document> & {
+  [Op.or]: WhereOptions<Document>[];
+  [Op.and]: WhereOptions<Document>[];
+};
+
+interface RankedSearchOptions {
+  where: SearchWhere;
+  query?: string;
+  sort?: SortFilter;
+  direction?: DirectionFilter;
+  usePopularityBoost?: boolean;
+  limit: number;
+  offset: number;
+}
+
+interface RankedSearch {
+  query?: string;
+  results: RankedDocument[];
+  where: SearchWhere;
+  replacements?: BindOrReplacements;
+}
+
 /**
  * Search provider that uses PostgreSQL full-text search via PGroonga.
  * Indexing is handled by the PGroonga index, so index/remove/updateMetadata
@@ -50,12 +74,18 @@ export default class PostgresSearchProvider extends BaseSearchProvider {
   /**
    * The maximum length of a search query.
    */
-  public static maxQueryLength = 1000;
+  public static maxQueryLength = DocumentValidation.maxSearchQueryLength;
 
   /**
    * Cached regex pattern for quoted queries.
    */
   private static readonly QUOTED_QUERY_REGEX = /"([^"]*)"/g;
+
+  /**
+   * Cached regex pattern for identifier-like terms, words joined by "." or "_".
+   */
+  private static readonly IDENTIFIER_REGEX =
+    /^[\p{L}\p{N}]+(?:[._][\p{L}\p{N}]+)+$/u;
 
   /**
    * Cached regex pattern for break characters.
@@ -223,26 +253,22 @@ export default class PostgresSearchProvider extends BaseSearchProvider {
       });
     }
 
-    const findOptions = PostgresSearchProvider.buildFindOptions({
-      query,
-      sort: options.sort,
-      direction: options.direction,
-      usePopularityBoost: options.usePopularityBoost,
-    });
-
     try {
-      const results = await PostgresSearchProvider.findRankedResults({
-        findOptions,
+      const search = await PostgresSearchProvider.rankedSearch({
         where,
+        query,
+        sort: options.sort,
+        direction: options.direction,
+        usePopularityBoost: options.usePopularityBoost,
         limit,
         offset,
       });
 
       // Final query to get associated document data
       const [documents, count] = await Promise.all([
-        Document.findAll({
+        Document.unsafeFindAll({
           where: {
-            id: map(results, "id"),
+            id: map(search.results, "id"),
             teamId: team.id,
           },
           include: [
@@ -253,24 +279,25 @@ export default class PostgresSearchProvider extends BaseSearchProvider {
           ],
         }),
         PostgresSearchProvider.countResults({
-          results,
+          results: search.results,
           limit,
           offset,
-          replacements: findOptions.replacements,
-          where,
+          replacements: search.replacements,
+          where: search.where,
         }),
       ]);
 
       return PostgresSearchProvider.buildResponse({
-        query,
-        results,
+        query: search.query,
+        results: search.results,
         documents,
         count,
       });
     } catch (err) {
       if (
         err instanceof Error &&
-        err.message.includes("syntax error in tsquery")
+        (err.message.includes("syntax error in tsquery") ||
+          err.message.includes("no operand in tsquery"))
       ) {
         throw ValidationError("Invalid search query");
       }
@@ -291,15 +318,15 @@ export default class PostgresSearchProvider extends BaseSearchProvider {
       });
     }
 
-    return Document.withMembershipScope(user.id, {
+    return Document.findAllWithCtx(createContext({ user }), {
       includeDrafts: true,
-    }).findAll({
       where,
       order: [
         [
           options.sort ?? SortFilter.UpdatedAt,
           options.direction ?? DirectionFilter.DESC,
         ],
+        ["id", options.direction ?? DirectionFilter.DESC],
       ],
       offset,
       limit,
@@ -312,9 +339,7 @@ export default class PostgresSearchProvider extends BaseSearchProvider {
   ): Promise<Collection[]> {
     const { limit = 15, offset = 0, query } = options;
 
-    const collectionIds = await user.collectionIds();
-
-    return Collection.findAll({
+    return Collection.findAllWithCtx(createContext({ user }), {
       where: {
         [Op.and]: query
           ? {
@@ -325,10 +350,11 @@ export default class PostgresSearchProvider extends BaseSearchProvider {
               ],
             }
           : {},
-        id: collectionIds,
-        teamId: user.teamId,
       },
-      order: [["name", "ASC"]],
+      order: [
+        ["name", "ASC"],
+        ["id", "ASC"],
+      ],
       replacements: { query: QueryHelper.likeContains(query ?? "") },
       limit,
       offset,
@@ -343,47 +369,44 @@ export default class PostgresSearchProvider extends BaseSearchProvider {
 
     const where = await PostgresSearchProvider.buildWhere(user, options);
 
-    const findOptions = PostgresSearchProvider.buildFindOptions({
-      query,
-      sort: options.sort,
-      direction: options.direction,
-    });
-
     try {
-      const results = await PostgresSearchProvider.findRankedResults({
-        findOptions,
+      const search = await PostgresSearchProvider.rankedSearch({
         where,
+        query,
+        sort: options.sort,
+        direction: options.direction,
         limit,
         offset,
       });
 
       // Final query to get associated document data
       const [documents, count] = await Promise.all([
-        Document.withMembershipScope(user.id, { includeDrafts: true }).findAll({
+        Document.findAllWithCtx(createContext({ user }), {
+          includeDrafts: true,
           where: {
-            teamId: user.teamId,
-            id: map(results, "id"),
+            id: map(search.results, "id"),
           },
         }),
         PostgresSearchProvider.countResults({
-          results,
+          results: search.results,
           limit,
           offset,
-          replacements: findOptions.replacements,
-          where,
+          replacements: search.replacements,
+          where: search.where,
         }),
       ]);
 
       return PostgresSearchProvider.buildResponse({
-        query,
-        results,
+        query: search.query,
+        results: search.results,
         documents,
         count,
       });
     } catch (err) {
       if (
         err instanceof Error &&
-        err.message.includes("syntax error in tsquery")
+        (err.message.includes("syntax error in tsquery") ||
+          err.message.includes("no operand in tsquery"))
       ) {
         throw ValidationError("Invalid search query");
       }
@@ -401,7 +424,7 @@ export default class PostgresSearchProvider extends BaseSearchProvider {
     _model: SearchableModel,
     _item: Document | Collection | Comment
   ): Promise<void> {
-    // PostgreSQL uses a PGroonga index for search indexing
+    // PostgreSQL uses tsvector triggers for indexing
   }
 
   /**
@@ -435,6 +458,104 @@ export default class PostgresSearchProvider extends BaseSearchProvider {
   }
 
   /**
+   * Runs the ranked search. When an unquoted query matches no documents, the
+   * search runs again with the query quoted, which is slower but also matches
+   * text that the full-text index does not. Queries shorter than two
+   * characters or made only of stop words are not retried.
+   */
+  private static async rankedSearch(
+    options: RankedSearchOptions
+  ): Promise<RankedSearch> {
+    // URL stripping below is quadratic, so cap untrusted input first.
+    const query = options.query?.slice(
+      0,
+      PostgresSearchProvider.maxQueryLength
+    );
+    const search = await PostgresSearchProvider.runRankedSearch({
+      ...options,
+      query,
+    });
+
+    if (search.results.length || !query || query.includes('"')) {
+      return search;
+    }
+
+    // URLs already match as literal text, so only the remaining text is quoted.
+    const urls = getUrls(query);
+    const text = urls
+      .reduce((q, url) => q.replace(url, " "), query)
+      .replace(/\s+/g, " ")
+      .trim()
+      .slice(0, PostgresSearchProvider.maxQueryLength - 2)
+      .trim();
+
+    if (text.length < 2) {
+      return search;
+    }
+
+    // An empty page past the first can still follow earlier matches.
+    if (options.offset) {
+      const count = await PostgresSearchProvider.countResults({
+        results: search.results,
+        limit: options.limit,
+        offset: options.offset,
+        replacements: search.replacements,
+        where: search.where,
+      });
+      if (count) {
+        return search;
+      }
+    }
+
+    return PostgresSearchProvider.runRankedSearch({
+      ...options,
+      query: [`"${text}"`, ...urls].join(" "),
+    });
+  }
+
+  private static async runRankedSearch({
+    where,
+    query,
+    sort,
+    direction,
+    usePopularityBoost,
+    limit,
+    offset,
+  }: RankedSearchOptions): Promise<RankedSearch> {
+    const findOptions = PostgresSearchProvider.buildFindOptions({
+      query,
+      sort,
+      direction,
+      usePopularityBoost,
+    });
+    const queryWhere: SearchWhere = query
+      ? {
+          ...where,
+          [Op.and]: [
+            ...where[Op.and],
+            ...PostgresSearchProvider.buildQueryWhere(
+              query,
+              findOptions.replacements
+            ),
+          ],
+        }
+      : where;
+    const results = await PostgresSearchProvider.findRankedResults({
+      findOptions,
+      where: queryWhere,
+      limit,
+      offset,
+    });
+
+    return {
+      query,
+      results,
+      where: queryWhere,
+      replacements: findOptions.replacements,
+    };
+  }
+
+  /**
    * Executes the ranked search query inside a transaction opened on the
    * read-replica connection, offloading the most expensive query from the
    * primary. The transaction also ensures the statement timeout for
@@ -454,7 +575,8 @@ export default class PostgresSearchProvider extends BaseSearchProvider {
   }): Promise<RankedDocument[]> {
     return sequelizeReadOnly.transaction(
       (transaction) =>
-        Document.unscoped().findAll({
+        Document.unsafeFindAll({
+          scope: null,
           ...findOptions,
           where,
           limit,
@@ -488,8 +610,8 @@ export default class PostgresSearchProvider extends BaseSearchProvider {
 
     return sequelizeReadOnly.transaction(
       (transaction) =>
-        Document.unscoped().count({
-          // @ts-expect-error Types are incorrect for count
+        Document.unsafeCount({
+          scope: null,
           replacements,
           where,
           transaction,
@@ -513,12 +635,15 @@ export default class PostgresSearchProvider extends BaseSearchProvider {
     const order: Order = [];
 
     if (query) {
-      const rankExpression = usePopularityBoost
-        ? `pgroonga_score(tableoid, ctid) * (1 + 0.25 * LN(1 + COALESCE("popularityScore", 0)))`
-        : `pgroonga_score(tableoid, ctid)`;
+      const fullTextQuery = PostgresSearchProvider.pgroongaSearchQuery(query);
+      const rankExpression = fullTextQuery
+        ? usePopularityBoost
+          ? `pgroonga_score(tableoid, ctid) * (1 + 0.25 * LN(1 + COALESCE("popularityScore", 0)))`
+          : `pgroonga_score(tableoid, ctid)`
+        : "0";
 
       attributes.push([Sequelize.literal(rankExpression), "searchRanking"]);
-      replacements["query"] = PostgresSearchProvider.pgroongaSearchQuery(query);
+      replacements["query"] = fullTextQuery;
     }
 
     // When searching with a query and no explicit sort, prioritize search
@@ -544,6 +669,9 @@ export default class PostgresSearchProvider extends BaseSearchProvider {
         order.push(["searchRanking", "DESC"]);
       }
     }
+
+    // Unique tiebreaker so that offset pagination is stable across pages.
+    order.push(["id", direction ?? DirectionFilter.DESC]);
 
     return { attributes, replacements, order };
   }
@@ -620,10 +748,7 @@ export default class PostgresSearchProvider extends BaseSearchProvider {
 
   private static async buildWhere(model: User | Team, options: SearchOptions) {
     const teamId = model instanceof Team ? model.id : model.teamId;
-    const where: WhereOptions<Document> & {
-      [Op.or]: WhereOptions<Document>[];
-      [Op.and]: WhereOptions<Document>[];
-    } = {
+    const where: SearchWhere = {
       teamId,
       [Op.or]: [],
       [Op.and]: [
@@ -654,115 +779,151 @@ export default class PostgresSearchProvider extends BaseSearchProvider {
     //     access (covers own drafts in shared collections — collection access
     //     alone does not grant visibility into other users' drafts)
     //
-    // Membership and collection access are resolved to id lists upfront so the
-    // search query needs no membership joins. Status/date narrowing is applied
-    // separately via `filter`.
+    // Access is applied with `Document.accessibleWhere`. Status/date narrowing
+    // is applied separately via `filter`.
     //
     // For Team contexts (share-based search), the caller is privileged and has
     // done its own authorization — narrow to the filter's collectionId if
     // specified, otherwise to the team's publicly-permissioned set.
     if (model instanceof User) {
-      const [membershipDocumentIds, collectionIds] = await Promise.all([
-        Document.membershipDocumentIds(model.id),
-        model.collectionIds(),
-      ]);
-      if (membershipDocumentIds.length) {
-        where[Op.or].push({ id: membershipDocumentIds });
-      }
-      where[Op.or].push({
-        createdById: model.id,
-        collectionId: { [Op.is]: null },
-      });
-      if (collectionIds.length) {
-        where[Op.or].push(
-          {
-            collectionId: collectionIds,
-            publishedAt: { [Op.ne]: null },
-          },
-          {
-            createdById: model.id,
-            collectionId: collectionIds,
-          }
-        );
-      }
+      where[Op.or].push(await Document.accessibleWhere(model));
     } else {
       const explicitCollectionIds = filter
         ? collectEqValues(filter, "collectionId")
         : [];
-      const collectionIds = explicitCollectionIds.length
-        ? explicitCollectionIds
-        : await model.collectionIds();
+      let collectionIds = explicitCollectionIds;
+      if (!collectionIds.length) {
+        // oxlint-disable-next-line access/no-direct-collection-ids -- A team has no user to gate on, and share search authorizes before this.
+        collectionIds = await model.collectionIds();
+      }
       if (collectionIds.length) {
         where[Op.or].push({ collectionId: collectionIds });
       }
     }
 
     if (filter) {
-      where[Op.and].push(buildSearchWhere<Document>(filter));
+      where[Op.and].push(buildSearchWhere<Document>(filter, teamId));
     }
 
-    if (options.query) {
-      // find words that look like urls, these should be treated separately as the postgres full-text
-      // index will generally not match them.
-      let likelyUrls = getUrls(options.query);
+    return where;
+  }
 
-      // remove likely urls, and escape the rest of the query.
-      let limitedQuery = PostgresSearchProvider.escapeQuery(
-        likelyUrls
-          .reduce((q, url) => q.replace(url, ""), options.query)
-          .slice(0, PostgresSearchProvider.maxQueryLength)
-          .trim()
+  /**
+   * Builds the conditions that match documents to a search query.
+   *
+   * @param query the user search query.
+   * @param replacements the query replacements shared with the ranked query.
+   * @returns the where conditions.
+   */
+  private static buildQueryWhere(
+    query: string,
+    replacements: BindOrReplacements = {}
+  ): WhereOptions<Document>[] {
+    const conditions: WhereOptions<Document>[] = [];
+
+    // find words that look like urls, these should be treated separately as the postgres full-text
+    // index will generally not match them.
+    const likelyUrls = getUrls(query);
+
+    // remove likely urls from the query.
+    let limitedQuery = likelyUrls
+      .reduce((q, url) => q.replace(url, ""), query)
+      .slice(0, PostgresSearchProvider.maxQueryLength)
+      .trim();
+
+    // Extract quoted queries and add them to the where clause, up to a maximum of 3 total.
+    const quotedQueries = Array.from(limitedQuery.matchAll(/"([^"]*)"/g)).map(
+      (match) => match[1]
+    );
+
+    // remove quoted queries from the limited query
+    limitedQuery = limitedQuery.replace(/"([^"]*)"/g, "");
+
+    const iLikeQueries = [...quotedQueries, ...likelyUrls].slice(0, 3);
+
+    for (const match of iLikeQueries) {
+      conditions.push(PostgresSearchProvider.buildContainsMatch(match));
+    }
+
+    if (limitedQuery || iLikeQueries.length === 0) {
+      conditions.push(
+        PostgresSearchProvider.buildTextMatch(limitedQuery, replacements)
       );
+    }
 
-      // Escape the URLs
-      likelyUrls = likelyUrls.map((url) =>
-        PostgresSearchProvider.escapeQuery(url)
-      );
+    return conditions;
+  }
 
-      // Extract quoted queries and add them to the where clause, up to a maximum of 3 total.
-      const quotedQueries = Array.from(limitedQuery.matchAll(/"([^"]*)"/g)).map(
-        (match) => match[1]
-      );
+  /**
+   * Builds the full-text condition for the unquoted part of a query using the
+   * PGroonga index. Terms that look like identifiers, such as
+   * "config.ws_value", also match as literal text.
+   *
+   * @param query the unquoted part of the user search query.
+   * @param replacements the query replacements shared with the ranked query.
+   * @returns the where condition.
+   */
+  private static buildTextMatch(
+    query: string,
+    replacements: BindOrReplacements = {}
+  ): WhereOptions<Document> {
+    const fullTextMatch = PostgresSearchProvider.buildPgroongaMatch(":query");
+    const terms = query.split(/\s+/).filter(Boolean);
+    const identifiers = terms
+      .filter((term) => PostgresSearchProvider.IDENTIFIER_REGEX.test(term))
+      .slice(0, 3);
 
-      // remove quoted queries from the limited query
-      limitedQuery = limitedQuery.replace(/"([^"]*)"/g, "");
+    if (!identifiers.length) {
+      return fullTextMatch;
+    }
 
-      const iLikeQueries = [...quotedQueries, ...likelyUrls].slice(0, 3);
+    const conditions: WhereOptions<Document>[] = identifiers.map((term) =>
+      PostgresSearchProvider.buildContainsMatch(term)
+    );
+    const remainder = terms
+      .filter((term) => !identifiers.includes(term))
+      .join(" ");
 
-      for (const match of iLikeQueries) {
-        // only escape % and _ as backslashes were already escaped above.
-        const pattern = `%${match.replace(/[%_]/g, "\\$&")}%`;
-        where[Op.and].push({
-          [Op.or]: [
-            {
-              title: {
-                [Op.iLike]: pattern,
-              },
-            },
-            {
-              text: {
-                [Op.iLike]: pattern,
-              },
-            },
-          ],
-        });
-      }
-
-      if (limitedQuery || iLikeQueries.length === 0) {
-        where[Op.and].push(
-          Sequelize.literal(`
-             (ARRAY["title", "text"])::text[] &@~
-              (
-                :query,
-                ARRAY[5, 1],
-                'documents_pgroonga_search_idx'
-              )::pgroonga_full_text_search_condition
-          `)
+    if (remainder) {
+      const remainderQuery =
+        PostgresSearchProvider.pgroongaSearchQuery(remainder);
+      if (remainderQuery) {
+        replacements["remainderQuery"] = remainderQuery;
+        conditions.push(
+          PostgresSearchProvider.buildPgroongaMatch(":remainderQuery")
         );
       }
     }
 
-    return where;
+    return { [Op.or]: [fullTextMatch, { [Op.and]: conditions }] };
+  }
+
+  private static buildPgroongaMatch(placeholder: string): WhereOptions<Document> {
+    return Sequelize.literal(`
+      (ARRAY["title", "text"])::text[] &@~
+       (
+         ${placeholder},
+         ARRAY[5, 1],
+         'documents_pgroonga_search_idx'
+       )::pgroonga_full_text_search_condition
+    `);
+  }
+
+  /**
+   * Builds a condition that matches documents whose title or text contains
+   * the term as literal, case-insensitive text.
+   *
+   * @param term the term to match.
+   * @returns the where condition.
+   */
+  private static buildContainsMatch(term: string): WhereOptions<Document> {
+    const pattern = QueryHelper.likeContains(term);
+    return {
+      [Op.or]: [
+        { title: { [Op.iLike]: pattern } },
+        { text: { [Op.iLike]: pattern } },
+      ],
+    };
   }
 
   private static buildResponse({
@@ -811,12 +972,6 @@ export default class PostgresSearchProvider extends BaseSearchProvider {
       .trim()
       .replace(/"([^"]*)"/g, "")
       .trim();
-  }
-
-  private static escapeQuery(query: string): string {
-    // replace "\" with escaped "\\" because sequelize.escape doesn't do it
-    // see: https://github.com/sequelize/sequelize/issues/2950
-    return query.replace(/\\/g, "\\\\");
   }
 
   private static removeStopWords(query: string): string {
