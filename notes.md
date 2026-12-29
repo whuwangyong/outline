@@ -33,10 +33,11 @@ git push origin wy-deploy deploy-1.14.1
 - PGroonga 扩展与索引由部署仓库 `outline-deploy/outline-sql/01-create-documents-index.sql` 初始化。
 - 索引名必须与代码一致：`documents_pgroonga_search_idx`，代码查询的是多列表达式索引 `ARRAY["title", "text"]`（权重 [5,1]）。
   - 旧 SQL 的 `text_pgroonga_index` / `title_pgroonga_index` 与代码不匹配，需改为：
-    `CREATE INDEX documents_pgroonga_search_idx ON documents USING pgroonga ((ARRAY[title, text]));`
+    `CREATE INDEX documents_pgroonga_search_idx ON documents USING pgroonga ((ARRAY[title, text]::text[]));`
+  - 必须显式写 `::text[]`：`title` 列是 `varchar`，不 cast 时 `ARRAY[title, text]` 会解析成 `varchar[]`，与代码查询的 `text[]` 表达式不匹配，索引不会被使用。
 - 升级后需重建基础镜像 `outline-base:local`：上游 Dockerfile 的 Node 已由 26.3.0 升至 26.15.1，且 `package.json` engines 要求 Node >=26.15.1（备选 >=22.23.5 / >=24.22.3）。
 
-## 当前状态（2026-12-28）
+## 当前状态（2026-12-29）
 
 - `deploy-1.10.0` 指向 `6f78a39de`（`v1.10.0` + 2 个补丁）。
 - 上游最新 tag 为 `v1.14.1`，已合并在 `wy-deploy`（`e1508c75e`）并重新适配 PGroonga 补丁；2026-12-29 已本地构建 `outline-base:26.15.1` / `outline-pgroonga:1.14.1` 部署验证通过并打 `deploy-1.14.1` tag。
