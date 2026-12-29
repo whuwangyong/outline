@@ -39,4 +39,4 @@ git push origin wy-deploy deploy-1.14.1
 ## 当前状态（2026-12-28）
 
 - `deploy-1.10.0` 指向 `6f78a39de`（`v1.10.0` + 2 个补丁）。
-- 上游最新 tag 为 `v1.14.1`，已在本地 `wy-deploy` 合并（`e1508c75e`），并重新适配 PGroonga 补丁；尚未打 tag / push / 构建验证。
+- 上游最新 tag 为 `v1.14.1`，已合并在 `wy-deploy`（`e1508c75e`）并重新适配 PGroonga 补丁；2026-12-29 已本地构建 `outline-base:26.15.1` / `outline-pgroonga:1.14.1` 部署验证通过并打 `deploy-1.14.1` tag。
