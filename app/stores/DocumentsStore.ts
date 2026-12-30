@@ -30,6 +30,7 @@ import type {
   FetchOptions,
   PaginationParams,
   PartialExcept,
+  SearchAnswer,
   SearchResult,
 } from "~/types";
 import { client } from "~/utils/ApiClient";
@@ -465,6 +466,12 @@ export default class DocumentsStore extends Store<Document> {
       })
     );
     return results;
+  };
+
+  ask = async (query: string): Promise<SearchAnswer> => {
+    const res = await client.post("/documents.ask", { query });
+    invariant(res?.data, "Ask response should be available");
+    return res.data;
   };
 
   @action

@@ -3,8 +3,9 @@ import { v4 as uuidv4 } from "uuid";
 import queryString from "query-string";
 import * as React from "react";
 import { useTranslation } from "react-i18next";
-import { useHistory, useRouteMatch } from "react-router-dom";
+import { Link, useHistory, useRouteMatch } from "react-router-dom";
 import styled from "styled-components";
+import { s } from "@shared/styles";
 import { breakpoint } from "@shared/styles/breakpoint";
 import { Pagination } from "@shared/constants";
 import type { Filter } from "@shared/helpers/FilterHelper";
@@ -28,7 +29,7 @@ import useQuery from "~/hooks/useQuery";
 import useStores from "~/hooks/useStores";
 import useUserLocale from "~/hooks/useUserLocale";
 import { PAGINATION_SYMBOL } from "~/stores/base/Store";
-import type { PaginationParams, SearchResult } from "~/types";
+import type { PaginationParams, SearchAnswer, SearchResult } from "~/types";
 import { preventDefault } from "~/utils/events";
 import { searchPath } from "~/utils/routeHelpers";
 import { decodeURIComponentSafe } from "~/utils/urls";
@@ -468,6 +469,9 @@ function Search() {
             </ResultsMeta>
           )}
         </form>
+        {query && !titleFilter && (
+          <SearchAnswerCard key={query} query={query} />
+        )}
         {isSearchable ? (
           <>
             {error ? (
@@ -542,6 +546,148 @@ const ResultsWrapper = styled(Flex)`
   ${breakpoint("tablet")`
     margin-top: 40px;
   `};
+`;
+
+type AnswerState =
+  | { status: "loading" }
+  | { status: "error" }
+  | { status: "success"; result: SearchAnswer };
+
+/**
+ * Displays an AI-generated answer and its cited documents for a search query.
+ *
+ * @param props the query to answer.
+ */
+function SearchAnswerCard({ query }: { query: string }) {
+  const { t } = useTranslation();
+  const { documents } = useStores();
+  const [state, setState] = React.useState<AnswerState>({
+    status: "loading",
+  });
+
+  React.useEffect(() => {
+    let cancelled = false;
+
+    documents
+      .ask(query)
+      .then((result) => {
+        if (!cancelled) {
+          setState({ status: "success", result });
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setState({ status: "error" });
+        }
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [documents, query]);
+
+  return (
+    <AnswerCard aria-label={t("AI answer")}>
+      <AnswerHeading>{t("AI answer")}</AnswerHeading>
+      {state.status === "loading" ? (
+        <AnswerPlaceholder>
+          {t("Searching documents and generating an answer…")}
+        </AnswerPlaceholder>
+      ) : state.status === "error" ? (
+        <AnswerPlaceholder>
+          {t("Unable to generate an answer right now.")}
+        </AnswerPlaceholder>
+      ) : state.result.answer ? (
+        <>
+          <AnswerText>{state.result.answer}</AnswerText>
+          {state.result.citations.length > 0 && (
+            <CitationList>
+              <CitationHeading>{t("Sources")}</CitationHeading>
+              {state.result.citations.map((citation) => (
+                <CitationItem key={citation.documentId}>
+                  <CitationLink to={citation.url}>
+                    <CitationIndices>
+                      {citation.indices.map((index) => `[${index}]`).join(" ")}
+                    </CitationIndices>
+                    <span>{citation.title}</span>
+                  </CitationLink>
+                </CitationItem>
+              ))}
+            </CitationList>
+          )}
+        </>
+      ) : (
+        <AnswerPlaceholder>
+          {t("No relevant documents were found.")}
+        </AnswerPlaceholder>
+      )}
+    </AnswerCard>
+  );
+}
+
+const AnswerCard = styled.div`
+  padding: 16px 20px;
+  margin-bottom: 20px;
+  border: 1px solid ${s("divider")};
+  border-radius: 10px;
+  background: ${s("backgroundSecondary")};
+`;
+
+const AnswerHeading = styled.h2`
+  margin: 0 0 8px;
+  font-size: 13px;
+  font-weight: 600;
+  color: ${s("textSecondary")};
+`;
+
+const AnswerPlaceholder = styled.p`
+  margin: 0;
+  font-size: 14px;
+  line-height: 1.5;
+  color: ${s("textSecondary")};
+`;
+
+const AnswerText = styled.div`
+  font-size: 15px;
+  line-height: 1.65;
+  white-space: pre-wrap;
+  word-break: break-word;
+`;
+
+const CitationList = styled.div`
+  margin-top: 14px;
+  padding-top: 12px;
+  border-top: 1px solid ${s("divider")};
+`;
+
+const CitationHeading = styled.h3`
+  margin: 0 0 6px;
+  font-size: 13px;
+  font-weight: 600;
+  color: ${s("textSecondary")};
+`;
+
+const CitationItem = styled.div`
+  margin-top: 4px;
+  font-size: 14px;
+`;
+
+const CitationLink = styled(Link)`
+  display: inline-flex;
+  gap: 8px;
+  align-items: baseline;
+  color: ${s("text")};
+  text-decoration: none;
+
+  &:hover {
+    text-decoration: underline;
+  }
+`;
+
+const CitationIndices = styled.span`
+  flex-shrink: 0;
+  color: ${s("textSecondary")};
+  font-variant-numeric: tabular-nums;
 `;
 
 const ResultList = styled(Flex)`
