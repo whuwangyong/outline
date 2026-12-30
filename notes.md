@@ -41,3 +41,10 @@ git push origin wy-deploy deploy-1.14.1
 
 - `deploy-1.10.0` 指向 `6f78a39de`（`v1.10.0` + 2 个补丁）。
 - 上游最新 tag 为 `v1.14.1`，已合并在 `wy-deploy`（`e1508c75e`）并重新适配 PGroonga 补丁；2026-12-29 已本地构建 `outline-base:26.15.1` / `outline-pgroonga:1.14.1` 部署验证通过并打 `deploy-1.14.1` tag。
+
+## 语义搜索补丁（2026-12-29）
+
+- 新增 `plugins/search-hybrid/`（provider `hybrid`：PGroonga 全文 + pgvector 向量 RRF 融合，内置 chunker、OpenAI 兼容 embedding 客户端（bge-m3，1024 维）、backfill 脚本）
+- 新增迁移 `server/migrations/20261229120000-add-document-chunks.js`（创建 `vector(1024)` 的 `document_chunks` 表和 HNSW 索引）
+- `plugins/search-postgres/server/PostgresSearchProvider.ts`：`buildWhere` 改为 public 供混合检索复用；修复 `replacements` 索引类型报错的写法（不影响 PGroonga 搜索逻辑）
+- 启用与配置：见 `outline-deploy/docker.env` 的 `SEARCH_PROVIDER=hybrid`、`EMBEDDING_*`；PG 镜像需包含 pgvector（见 `outline-deploy/postgres/Dockerfile`）

@@ -1,0 +1,6 @@
+{
+  "id": "hybrid",
+  "name": "Hybrid Semantic Search",
+  "priority": 0,
+  "description": "Full-text search combined with vector similarity using PostgreSQL pgvector and an embedding model."
+}

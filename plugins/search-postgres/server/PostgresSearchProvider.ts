@@ -746,7 +746,7 @@ export default class PostgresSearchProvider extends BaseSearchProvider {
     return { operator: "AND", filters: [filter, publishedShape] };
   }
 
-  private static async buildWhere(model: User | Team, options: SearchOptions) {
+  public static async buildWhere(model: User | Team, options: SearchOptions) {
     const teamId = model instanceof Team ? model.id : model.teamId;
     const where: SearchWhere = {
       teamId,
@@ -898,7 +898,9 @@ export default class PostgresSearchProvider extends BaseSearchProvider {
     return { [Op.or]: [fullTextMatch, { [Op.and]: conditions }] };
   }
 
-  private static buildPgroongaMatch(placeholder: string): WhereOptions<Document> {
+  private static buildPgroongaMatch(
+    placeholder: string
+  ): WhereOptions<Document> {
     return Sequelize.literal(`
       (ARRAY["title", "text"])::text[] &@~
        (
