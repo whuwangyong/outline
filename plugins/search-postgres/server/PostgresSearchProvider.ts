@@ -888,7 +888,7 @@ export default class PostgresSearchProvider extends BaseSearchProvider {
       const remainderQuery =
         PostgresSearchProvider.pgroongaSearchQuery(remainder);
       if (remainderQuery) {
-        replacements["remainderQuery"] = remainderQuery;
+        Object.assign(replacements, { remainderQuery });
         conditions.push(
           PostgresSearchProvider.buildPgroongaMatch(":remainderQuery")
         );
@@ -965,13 +965,23 @@ export default class PostgresSearchProvider extends BaseSearchProvider {
 
   private static pgroongaSearchQuery(query: string): string {
     const likelyUrls = getUrls(query);
-
-    return likelyUrls
+    const terms = likelyUrls
       .reduce((q, url) => q.replace(url, ""), query)
       .slice(0, PostgresSearchProvider.maxQueryLength)
       .trim()
       .replace(/"([^"]*)"/g, "")
-      .trim();
+      .trim()
+      .split(/\s+/)
+      .filter(Boolean);
+
+    // Quote each term and escape quotes/backslashes so PGroonga query syntax
+    // treats user input as literal text instead of operators or syntax errors.
+    return terms
+      .map(
+        (term) =>
+          `"${term.replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"`
+      )
+      .join(" ");
   }
 
   private static removeStopWords(query: string): string {
