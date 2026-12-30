@@ -20,27 +20,14 @@ import {
   searchChunksByVector,
 } from "./ChunkStore";
 import type { VectorChunkHit } from "./ChunkStore";
-import { chunkDocument, hashChunks } from "./DocumentChunker";
+import { chunkDocument, documentSearchHash } from "./DocumentChunker";
 import { getEmbeddingConfig } from "./config";
 import type { EmbeddingConfig } from "./config";
 import EmbeddingClient from "./EmbeddingClient";
-
-/** RRF constant used to fuse full-text and vector result rankings. */
-const RRF_K = 60;
+import { fuseRankings } from "./Ranking";
 
 /** Number of candidates fetched from each retriever per search. */
 const CANDIDATE_POOL_SIZE = 100;
-
-/** Maximum characters included in a vector result snippet. */
-const SNIPPET_LENGTH = 250;
-
-interface Candidate {
-  document: Document;
-  fullTextRank?: number;
-  vectorRank?: number;
-  fullTextContext?: string;
-  vectorHit?: VectorChunkHit;
-}
 
 interface VectorEntry {
   document: Document;
@@ -67,8 +54,10 @@ export async function indexDocument(document: Document): Promise<boolean> {
     return false;
   }
 
-  const contentHash = hashChunks(
-    `${config.model}:${config.dimensions}:${document.title}`,
+  const contentHash = documentSearchHash(
+    config.model,
+    config.dimensions,
+    document.title,
     chunks
   );
   if (await hasDocumentChunks(document.id, contentHash)) {
@@ -96,27 +85,6 @@ export async function indexDocument(document: Document): Promise<boolean> {
  */
 export async function removeDocument(documentId: string): Promise<void> {
   await deleteDocumentChunks(documentId);
-}
-
-/**
- * Builds a short plain-text snippet from a matched chunk.
- *
- * @param hit the matched chunk, if any.
- * @returns the snippet, or undefined when there is no chunk.
- */
-function buildChunkSnippet(
-  hit: VectorChunkHit | undefined
-): string | undefined {
-  if (!hit) {
-    return undefined;
-  }
-  const text = hit.content.replace(/\s+/g, " ").trim();
-  if (!text) {
-    return undefined;
-  }
-  return text.length > SNIPPET_LENGTH
-    ? `${text.slice(0, SNIPPET_LENGTH)}…`
-    : text;
 }
 
 /**
@@ -285,52 +253,20 @@ export default class HybridSearchProvider extends BaseSearchProvider {
       };
     }
 
-    const candidates = new Map<string, Candidate>();
-    fullTextResponse.results.forEach((result, index) => {
-      candidates.set(result.document.id, {
+    const fused = fuseRankings(
+      fullTextResponse.results.map((result) => ({
         document: result.document,
-        fullTextRank: index + 1,
-        fullTextContext: result.context,
-      });
-    });
-
-    for (const entry of vectorEntries) {
-      const existing = candidates.get(entry.document.id);
-      if (existing) {
-        existing.vectorRank = entry.rank;
-        existing.vectorHit = entry.hit;
-      } else {
-        candidates.set(entry.document.id, {
-          document: entry.document,
-          vectorRank: entry.rank,
-          vectorHit: entry.hit,
-        });
-      }
-    }
-
-    const fused = Array.from(candidates.values())
-      .map((candidate) => {
-        const score =
-          (candidate.fullTextRank ? 1 / (RRF_K + candidate.fullTextRank) : 0) +
-          (candidate.vectorRank ? 1 / (RRF_K + candidate.vectorRank) : 0);
-        return { candidate, score };
-      })
-      .sort(
-        (a, b) =>
-          b.score - a.score ||
-          (a.candidate.fullTextRank ?? Number.MAX_SAFE_INTEGER) -
-            (b.candidate.fullTextRank ?? Number.MAX_SAFE_INTEGER)
-      );
+        context: result.context,
+      })),
+      vectorEntries
+    );
 
     return {
-      results: fused
-        .slice(offset, offset + limit)
-        .map(({ candidate, score }) => ({
-          ranking: score,
-          context:
-            candidate.fullTextContext ?? buildChunkSnippet(candidate.vectorHit),
-          document: candidate.document,
-        })),
+      results: fused.slice(offset, offset + limit).map((result) => ({
+        ranking: result.ranking,
+        context: result.context,
+        document: result.document,
+      })),
       total: fused.length,
     };
   }

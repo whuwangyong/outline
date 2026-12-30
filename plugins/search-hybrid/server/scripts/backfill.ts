@@ -1,7 +1,7 @@
-import "../../../server/scripts/bootstrap";
+import "../../../../server/scripts/bootstrap";
 import Document from "@server/models/Document";
-import { getEmbeddingConfig } from "./config";
-import { indexDocument } from "./HybridSearchProvider";
+import { getEmbeddingConfig } from "../config";
+import { indexDocument } from "../HybridSearchProvider";
 
 const PAGE_SIZE = 50;
 
@@ -66,4 +66,6 @@ async function main() {
   process.exit(0);
 }
 
-void main();
+if (process.env.NODE_ENV !== "test") {
+  void main();
+}

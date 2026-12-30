@@ -70,7 +70,11 @@ function tableToText(block: ProseMirrorNode): string {
  */
 function blockToText(block: ProseMirrorNode): string {
   const name = block.type.name;
-  if (name === "bulletList" || name === "orderedList") {
+  if (
+    name === "bullet_list" ||
+    name === "ordered_list" ||
+    name === "checkbox_list"
+  ) {
     return listToText(block);
   }
   if (name === "table") {
@@ -128,13 +132,17 @@ function packText(text: string): string[] {
 }
 
 /**
- * Splits a document into semantically useful chunks by heading and paragraph.
+ * Splits a ProseMirror document into semantically useful chunks by heading and
+ * paragraph.
  *
- * @param document the document to chunk.
+ * @param title the document title included in each chunk's embedding text.
+ * @param node the ProseMirror document node.
  * @returns the document chunks in reading order.
  */
-export function chunkDocument(document: Document): DocumentChunk[] {
-  const node = DocumentHelper.toProsemirror(document);
+export function chunkProsemirrorDocument(
+  title: string,
+  node: ProseMirrorNode
+): DocumentChunk[] {
   const sections: { heading?: string; blocks: string[] }[] = [];
   let current: { heading?: string; blocks: string[] } = { blocks: [] };
 
@@ -169,19 +177,32 @@ export function chunkDocument(document: Document): DocumentChunk[] {
       chunks.push({
         content,
         heading,
-        embedText: `${document.title}\n${content}`,
+        embedText: `${title}\n${content}`,
       });
     }
   }
 
-  if (!chunks.length && document.title) {
+  if (!chunks.length && title) {
     chunks.push({
-      content: document.title,
-      embedText: document.title,
+      content: title,
+      embedText: title,
     });
   }
 
   return chunks;
+}
+
+/**
+ * Splits a document into semantically useful chunks by heading and paragraph.
+ *
+ * @param document the document to chunk.
+ * @returns the document chunks in reading order.
+ */
+export function chunkDocument(document: Document): DocumentChunk[] {
+  return chunkProsemirrorDocument(
+    document.title,
+    DocumentHelper.toProsemirror(document)
+  );
 }
 
 /**
@@ -202,4 +223,23 @@ export function hashChunks(title: string, chunks: DocumentChunk[]): string {
     hash.update(chunk.content);
   }
   return hash.digest("hex");
+}
+
+/**
+ * Computes the content hash used for incremental indexing. Including the model
+ * name and dimensions ensures a model change invalidates every existing chunk.
+ *
+ * @param model the embedding model name.
+ * @param dimensions the embedding dimensions.
+ * @param title the document title.
+ * @param chunks the document chunks.
+ * @returns a hex sha256 digest.
+ */
+export function documentSearchHash(
+  model: string,
+  dimensions: number,
+  title: string,
+  chunks: DocumentChunk[]
+): string {
+  return hashChunks(`${model}:${dimensions}:${title}`, chunks);
 }
