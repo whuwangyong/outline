@@ -258,6 +258,19 @@ export type SearchResult = {
   document: Document;
 };
 
+export type AskCitation = {
+  documentId: string;
+  title: string;
+  url: string;
+  indices: number[];
+  excerpt?: string;
+};
+
+export type SearchAnswer = {
+  answer: string;
+  citations: AskCitation[];
+};
+
 export type WebsocketEntityDeletedEvent = {
   modelId: string;
 };

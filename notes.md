@@ -48,3 +48,7 @@ git push origin wy-deploy deploy-1.14.1
 - 新增迁移 `server/migrations/20261229120000-add-document-chunks.js`（创建 `vector(1024)` 的 `document_chunks` 表和 HNSW 索引）
 - `plugins/search-postgres/server/PostgresSearchProvider.ts`：`buildWhere` 改为 public 供混合检索复用；修复 `replacements` 索引类型报错的写法（不影响 PGroonga 搜索逻辑）
 - 启用与配置：见 `outline-deploy/docker.env` 的 `SEARCH_PROVIDER=hybrid`、`EMBEDDING_*`；PG 镜像需包含 pgvector（见 `outline-deploy/postgres/Dockerfile`）
+- RAG 问答（2026-12-30）：新增生成客户端 `LLMClient` 与 `POST /api/documents.ask`（`documents.ask` 插件路由，参数 `{ query }`，返回 `{ data: { answer, citations } }`），复用混合检索结果拼带 [n] 编号的上下文调用 OpenAI 兼容 `/chat/completions`
+  - 环境变量：`LLM_BASE_URL`（需含 `/v1`）、`LLM_API_KEY`、`LLM_MODEL`、`LLM_TIMEOUT_MS`、`LLM_MAX_TOKENS`、`LLM_TEMPERATURE`，见 `outline-deploy/docker.env`
+  - 非流式生成需将 `REQUEST_TIMEOUT` 调大到大于 `LLM_TIMEOUT_MS`（部署环境已改为 90000，反向代理读超时也需相应放宽）
+  - 前端搜索页在搜索框下方展示回答卡片与引用文档链接
